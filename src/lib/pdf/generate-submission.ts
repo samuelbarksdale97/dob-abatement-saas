@@ -1,6 +1,8 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { getImageDimensions } from './prepare-images';
+// image-dimensions (not prepare-images) — keeps this module free of
+// react-pdf so it can run server-side for the Slack surface
+import { getImageDimensions } from './image-dimensions';
 
 export interface SubmissionPdfItem {
   item_number: number;

@@ -9,7 +9,13 @@ import {
   ASSIGN_CONTRACTOR_MODAL_CALLBACK_ID,
   CONTRACTOR_SELECT_ACTION_ID,
   CONTRACTOR_CHANGE_ACTION_ID,
+  GENERATE_REPORT_ACTION_ID,
+  MARK_SUBMITTED_ACTION_ID,
+  SUBMISSION_REVIEW_MODAL_CALLBACK_ID,
+  MARK_SUBMITTED_MODAL_CALLBACK_ID,
   buildAssignContractorModal,
+  buildSubmissionReviewModal,
+  buildMarkSubmittedModal,
   type ContractorOption,
 } from '@/lib/slack/blocks';
 import { getSlackClient } from '@/lib/slack/client';
@@ -44,6 +50,12 @@ export async function POST(request: NextRequest) {
     if (payload.view?.callback_id === ASSIGN_CONTRACTOR_MODAL_CALLBACK_ID) {
       return handleAssignContractorSubmission(payload);
     }
+    if (payload.view?.callback_id === SUBMISSION_REVIEW_MODAL_CALLBACK_ID) {
+      return handleSubmissionReviewSubmission(payload);
+    }
+    if (payload.view?.callback_id === MARK_SUBMITTED_MODAL_CALLBACK_ID) {
+      return handleMarkSubmittedSubmission(payload);
+    }
   }
 
   if (payload.type === 'block_actions') {
@@ -56,6 +68,12 @@ export async function POST(request: NextRequest) {
     }
     if (action?.action_id === CONTRACTOR_CHANGE_ACTION_ID) {
       return handleContractorChange(payload);
+    }
+    if (action?.action_id === GENERATE_REPORT_ACTION_ID) {
+      return handleGenerateReportButton(payload, action);
+    }
+    if (action?.action_id === MARK_SUBMITTED_ACTION_ID) {
+      return handleMarkSubmittedButton(payload, action);
     }
   }
 
@@ -229,6 +247,191 @@ async function handleContractorChange(payload: { view: ModalViewState }) {
       ...readDueDateAndNotes(payload.view),
     }),
   });
+  return new NextResponse('', { status: 200 });
+}
+
+/** Generate-report button → review checkpoint modal (mirrors web dialog). */
+async function handleGenerateReportButton(
+  payload: { trigger_id: string; channel?: { id?: string } },
+  action: { value?: string },
+) {
+  const violationId = action.value;
+  if (!violationId) return new NextResponse('', { status: 200 });
+
+  const supabase = createAdminClient();
+  const orgId = process.env.SLACK_ORG_ID;
+
+  const [{ data: violation }, { data: items }, { data: afterPhotos }, { data: org }, { data: owner }] =
+    await Promise.all([
+      supabase
+        .from('violations')
+        .select('notice_id, infraction_address')
+        .eq('id', violationId)
+        .single(),
+      supabase.from('violation_items').select('id').eq('violation_id', violationId),
+      supabase
+        .from('photos')
+        .select('violation_item_id')
+        .eq('violation_id', violationId)
+        .eq('photo_type', 'AFTER'),
+      supabase.from('organizations').select('name, settings').eq('id', orgId).single(),
+      supabase
+        .from('profiles')
+        .select('full_name, email, phone')
+        .eq('org_id', orgId)
+        .eq('role', 'OWNER')
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+  await getSlackClient().views.open({
+    trigger_id: payload.trigger_id,
+    view: buildSubmissionReviewModal({
+      violationLabel: violation?.infraction_address ?? violation?.notice_id ?? 'this violation',
+      noiNumber: violation?.notice_id ?? 'N/A',
+      itemCount: items?.length ?? 0,
+      itemsWithAfter: new Set((afterPhotos ?? []).map((p) => p.violation_item_id)).size,
+      contact: {
+        name: owner?.full_name || 'Property Manager',
+        company: org?.name || '',
+        email: ((org?.settings as Record<string, unknown>)?.submission_contact_email as string) || owner?.email || '',
+        phone: owner?.phone ?? null,
+      },
+      privateMetadata: JSON.stringify({ violationId, channelId: payload.channel?.id }),
+    }),
+  });
+  return new NextResponse('', { status: 200 });
+}
+
+/** Review modal submitted → hand off to Inngest for generation + delivery. */
+async function handleSubmissionReviewSubmission(payload: {
+  view: ModalViewState;
+  user?: { id?: string };
+}) {
+  const values = payload.view.state?.values ?? {};
+  const get = (block: string, action: string) => values[block]?.[action]?.value?.trim();
+
+  const contact = {
+    name: get('contact_name_block', 'contact_name') ?? '',
+    company: get('contact_company_block', 'contact_company') ?? '',
+    email: get('contact_email_block', 'contact_email') ?? '',
+    phone: get('contact_phone_block', 'contact_phone') || null,
+  };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email)) {
+    return NextResponse.json({
+      response_action: 'errors',
+      errors: { contact_email_block: 'That email address doesn’t look valid.' },
+    });
+  }
+
+  let meta: { violationId?: string; channelId?: string } = {};
+  try {
+    meta = JSON.parse(payload.view.private_metadata || '{}');
+  } catch { /* handled below */ }
+  if (!meta.violationId) {
+    return NextResponse.json({
+      response_action: 'errors',
+      errors: { contact_name_block: 'Lost track of the violation — reopen from the progress message.' },
+    });
+  }
+
+  await inngest.send({
+    name: 'slack/submission.generate',
+    data: {
+      violationId: meta.violationId,
+      channelId: meta.channelId ?? payload.user?.id,
+      contact,
+    },
+  });
+  return new NextResponse('', { status: 200 });
+}
+
+/** Mark-as-submitted button → confirmation-number modal. */
+async function handleMarkSubmittedButton(
+  payload: { trigger_id: string; channel?: { id?: string } },
+  action: { value?: string },
+) {
+  let ref: { violationId?: string; pdfPath?: string } = {};
+  try {
+    ref = JSON.parse(action.value || '{}');
+  } catch { /* fall through */ }
+  if (!ref.violationId) return new NextResponse('', { status: 200 });
+
+  const label = await violationLabelFor(ref.violationId);
+  await getSlackClient().views.open({
+    trigger_id: payload.trigger_id,
+    view: buildMarkSubmittedModal(
+      label,
+      JSON.stringify({ ...ref, channelId: payload.channel?.id }),
+    ),
+  });
+  return new NextResponse('', { status: 200 });
+}
+
+/**
+ * Mark-submitted modal → create the submission record + advance the
+ * violation, same as the web POST /api/submissions. Two quick queries —
+ * safely inside the 3s ack window, no Inngest hop needed.
+ */
+async function handleMarkSubmittedSubmission(payload: {
+  view: ModalViewState;
+  user?: { id?: string };
+}) {
+  const confirmationNumber =
+    payload.view.state?.values?.confirmation_number_block?.confirmation_number?.value?.trim() || null;
+
+  let meta: { violationId?: string; pdfPath?: string; channelId?: string } = {};
+  try {
+    meta = JSON.parse(payload.view.private_metadata || '{}');
+  } catch { /* handled below */ }
+  if (!meta.violationId) return new NextResponse('', { status: 200 });
+
+  const supabase = createAdminClient();
+  const orgId = process.env.SLACK_ORG_ID;
+  const { data: owner } = await supabase
+    .from('profiles')
+    .select('id')
+    .eq('org_id', orgId)
+    .eq('role', 'OWNER')
+    .limit(1)
+    .maybeSingle();
+
+  const { error } = await supabase.from('submissions').insert({
+    org_id: orgId,
+    violation_id: meta.violationId,
+    submitted_by: owner?.id ?? null,
+    confirmation_number: confirmationNumber,
+    generated_pdf_path: meta.pdfPath ?? null,
+  });
+  if (error) {
+    return NextResponse.json({
+      response_action: 'errors',
+      errors: { confirmation_number_block: `Couldn't record the submission: ${error.message}` },
+    });
+  }
+
+  await supabase
+    .from('violations')
+    .update({ status: 'SUBMITTED' })
+    .eq('id', meta.violationId)
+    .in('status', ['READY_FOR_SUBMISSION', 'PHOTOS_UPLOADED']);
+
+  if (meta.channelId) {
+    const label = await violationLabelFor(meta.violationId);
+    await getSlackClient().chat.postMessage({
+      channel: meta.channelId,
+      text: `${label} marked as submitted`,
+      blocks: [
+        {
+          type: 'section',
+          text: {
+            type: 'mrkdwn',
+            text: `:classical_building: *${label}* is marked *submitted to the city*${confirmationNumber ? ` — confirmation \`${confirmationNumber}\`` : ''}. That closes the abatement loop. :tada:`,
+          },
+        },
+      ],
+    });
+  }
   return new NextResponse('', { status: 200 });
 }
 

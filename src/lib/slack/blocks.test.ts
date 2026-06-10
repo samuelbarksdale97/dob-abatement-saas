@@ -4,9 +4,14 @@ import {
   buildItemPhotoBlocks,
   buildAssignContractorModal,
   buildContractorPhotosBlocks,
+  buildProgressBlocks,
+  buildSubmissionReviewModal,
+  buildReportDeliveredBlocks,
   buildAppHomeView,
   ASSIGN_CONTRACTOR_ACTION_ID,
   CONTRACTOR_CHANGE_ACTION_ID,
+  GENERATE_REPORT_ACTION_ID,
+  MARK_SUBMITTED_ACTION_ID,
 } from './blocks';
 
 const violation = {
@@ -167,6 +172,56 @@ describe('buildContractorPhotosBlocks', () => {
     });
     expect(blocks.filter((b) => b.type === 'image')).toHaveLength(4);
     expect(JSON.stringify(blocks)).toContain('3 more in this batch');
+  });
+});
+
+describe('submission report flow blocks', () => {
+  it('offers the generate-report button only on COMPLETED status posts', () => {
+    const withButton = buildProgressBlocks({
+      kind: 'status', contractorName: 'Bob', violationLabel: 'x',
+      detail: 'done', dashboardUrl: 'https://x', offerReportForViolationId: 'v-9',
+    });
+    const actions = withButton.find((b) => b.type === 'actions') as {
+      elements: Array<{ action_id: string; value: string }>;
+    };
+    expect(actions.elements[0].action_id).toBe(GENERATE_REPORT_ACTION_ID);
+    expect(actions.elements[0].value).toBe('v-9');
+
+    const without = buildProgressBlocks({
+      kind: 'status', contractorName: 'Bob', violationLabel: 'x',
+      detail: 'started', dashboardUrl: 'https://x',
+    });
+    expect(without.find((b) => b.type === 'actions')).toBeUndefined();
+  });
+
+  it('review modal prefills contact fields and warns on partial photo coverage', () => {
+    const view = buildSubmissionReviewModal({
+      violationLabel: '125 Court St',
+      noiNumber: 'NOI-1',
+      itemCount: 5,
+      itemsWithAfter: 3,
+      contact: { name: 'Chris', company: 'Yoke', email: 'c@yoke.com', phone: null },
+      privateMetadata: '{"violationId":"v-9"}',
+    });
+    const json = JSON.stringify(view);
+    expect(json).toContain('3 of 5');
+    expect(json).toContain(':warning:');
+    expect(json).toContain('Chris');
+    expect(view.private_metadata).toBe('{"violationId":"v-9"}');
+  });
+
+  it('delivered blocks carry the mark-submitted button with violation + pdf ref', () => {
+    const blocks = buildReportDeliveredBlocks({
+      violationLabel: '125 Court St',
+      pageCount: 6,
+      buttonValue: '{"violationId":"v-9","pdfPath":"v-9/s.pdf"}',
+      dashboardUrl: 'https://x',
+    });
+    const actions = blocks.find((b) => b.type === 'actions') as {
+      elements: Array<{ action_id: string; value: string }>;
+    };
+    expect(actions.elements[0].action_id).toBe(MARK_SUBMITTED_ACTION_ID);
+    expect(JSON.parse(actions.elements[0].value).pdfPath).toBe('v-9/s.pdf');
   });
 });
 

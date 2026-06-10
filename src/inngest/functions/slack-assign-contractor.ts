@@ -36,6 +36,8 @@ export const slackAssignContractor = inngest.createFunction(
           ok: true as const,
           violationLabel:
             created.violation.infraction_address ?? created.violation.notice_id ?? 'the violation',
+          emailError: created.emailError,
+          magicLink: created.magicLink,
         };
       } catch (error) {
         if (error instanceof WorkOrderError) {
@@ -50,13 +52,17 @@ export const slackAssignContractor = inngest.createFunction(
       if (result.ok) {
         await slack.chat.postMessage({
           channel: channelId,
-          text: `${contractorName} assigned — work-order link emailed`,
+          text: result.emailError
+            ? `${contractorName} assigned — but the email failed to send`
+            : `${contractorName} assigned — work-order link emailed`,
           blocks: buildWorkOrderConfirmBlocks({
             contractorName,
             contractorEmail,
             violationLabel: result.violationLabel,
             dueDate,
             dashboardUrl,
+            emailError: result.emailError,
+            magicLink: result.magicLink,
           }),
         });
       } else {

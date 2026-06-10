@@ -29,6 +29,8 @@ export interface CreateWorkOrderResult {
   workOrder: Record<string, unknown> & { id: string };
   token: string;
   magicLink: string;
+  /** null = email accepted by Resend; otherwise why it failed */
+  emailError: string | null;
   violation: {
     notice_id: string | null;
     infraction_address: string | null;
@@ -171,9 +173,13 @@ export async function createWorkOrderWithToken(
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://yoke.nexark.ai';
   const magicLink = `${appUrl}/contractor/${token}`;
 
+  // Resend's SDK reports failures in the RETURN VALUE ({ data, error }), it
+  // does not throw — ignoring the result makes bounced/rejected sends
+  // invisible. Capture and surface instead.
+  let emailError: string | null = null;
   try {
     if (resend) {
-      await resend.emails.send({
+      const { error: sendError } = await resend.emails.send({
         from: FROM_EMAIL,
         to: contractorEmail,
         subject: `Work Order Assignment - ${violation.infraction_address || violation.notice_id}`,
@@ -218,16 +224,24 @@ export async function createWorkOrderWithToken(
           </div>
         `,
       });
+      if (sendError) {
+        emailError = sendError.message || sendError.name || 'unknown Resend error';
+        console.error('Work-order email rejected by Resend:', sendError);
+      }
+    } else {
+      emailError = 'RESEND_API_KEY not configured';
     }
-  } catch (emailError) {
-    // Don't fail the assignment if email fails — log and continue
-    console.error('Email send failed:', emailError);
+  } catch (thrown) {
+    // Don't fail the assignment if email fails — log and surface
+    emailError = thrown instanceof Error ? thrown.message : 'email send threw';
+    console.error('Email send failed:', thrown);
   }
 
   return {
     workOrder,
     token,
     magicLink,
+    emailError,
     violation: {
       notice_id: violation.notice_id,
       infraction_address: violation.infraction_address,

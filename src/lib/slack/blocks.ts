@@ -346,13 +346,20 @@ export function buildWorkOrderConfirmBlocks(params: {
   violationLabel: string;
   dueDate: string | null;
   dashboardUrl: string;
+  /** when set, the email did NOT go out — show the link so a human can send it */
+  emailError?: string | null;
+  magicLink?: string;
 }): KnownBlock[] {
-  return [
+  const blocks: KnownBlock[] = [
     {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `:hammer_and_wrench: *${params.contractorName}* has been assigned to *${params.violationLabel}*.\nThey've been emailed a secure work-order link (valid 30 days)${params.dueDate ? ` — repairs due *${params.dueDate}*` : ''}.`,
+        text: `:hammer_and_wrench: *${params.contractorName}* has been assigned to *${params.violationLabel}*.\n${
+          params.emailError
+            ? `:warning: *The email to ${params.contractorEmail} could not be sent* (${params.emailError}). Send them this link directly:\n${params.magicLink ?? ''}`
+            : `They've been emailed a secure work-order link (valid 30 days)${params.dueDate ? ` — repairs due *${params.dueDate}*` : ''}.`
+        }`,
       },
     },
     {
@@ -360,11 +367,12 @@ export function buildWorkOrderConfirmBlocks(params: {
       elements: [
         {
           type: 'mrkdwn',
-          text: `Sent to ${params.contractorEmail} · progress updates will post here automatically · <${params.dashboardUrl}|view in dashboard>`,
+          text: `${params.emailError ? `Intended for ${params.contractorEmail}` : `Sent to ${params.contractorEmail}`} · progress updates will post here automatically · <${params.dashboardUrl}|view in dashboard>`,
         },
       ],
     },
   ];
+  return blocks;
 }
 
 // ---------------------------------------------------------------------------
@@ -377,9 +385,11 @@ export function buildProgressBlocks(params: {
   violationLabel: string;
   detail: string;
   dashboardUrl: string;
+  /** when set, append a Generate-submission-report button for this violation */
+  offerReportForViolationId?: string;
 }): KnownBlock[] {
   const emoji = params.kind === 'photos' ? ':camera_with_flash:' : ':construction:';
-  return [
+  const blocks: KnownBlock[] = [
     {
       type: 'section',
       text: {
@@ -387,13 +397,28 @@ export function buildProgressBlocks(params: {
         text: `${emoji} *${params.contractorName}* — ${params.violationLabel}\n${params.detail}`,
       },
     },
-    {
-      type: 'context',
-      elements: [
-        { type: 'mrkdwn', text: `<${params.dashboardUrl}|Review in dashboard>` },
-      ],
-    },
   ];
+  if (params.offerReportForViolationId) {
+    blocks.push({
+      type: 'actions',
+      elements: [
+        {
+          type: 'button',
+          style: 'primary',
+          action_id: GENERATE_REPORT_ACTION_ID,
+          text: { type: 'plain_text', text: '📄 Generate submission report' },
+          value: params.offerReportForViolationId,
+        },
+      ],
+    });
+  }
+  blocks.push({
+    type: 'context',
+    elements: [
+      { type: 'mrkdwn', text: `<${params.dashboardUrl}|Review in dashboard>` },
+    ],
+  });
+  return blocks;
 }
 
 const MAX_PROGRESS_PHOTOS = 4;
@@ -446,6 +471,143 @@ export function buildContractorPhotosBlocks(params: {
   });
 
   return blocks;
+}
+
+// ---------------------------------------------------------------------------
+// Submission report flow
+// ---------------------------------------------------------------------------
+
+export const GENERATE_REPORT_ACTION_ID = 'generate_submission_report';
+export const MARK_SUBMITTED_ACTION_ID = 'mark_submitted';
+export const SUBMISSION_REVIEW_MODAL_CALLBACK_ID = 'submission_review_modal';
+export const MARK_SUBMITTED_MODAL_CALLBACK_ID = 'mark_submitted_modal';
+
+/**
+ * Review checkpoint before generating: confirms scope (items/photo coverage)
+ * and lets the human fix the cover-letter contact fields — mirroring the web
+ * app's submission-review dialog.
+ */
+export function buildSubmissionReviewModal(params: {
+  violationLabel: string;
+  noiNumber: string;
+  itemCount: number;
+  itemsWithAfter: number;
+  contact: { name: string; company: string; email: string; phone: string | null };
+  privateMetadata: string;
+}): View {
+  const coverageWarning = params.itemsWithAfter < params.itemCount
+    ? `\n:warning: Only *${params.itemsWithAfter} of ${params.itemCount}* items have AFTER photos — items without one will show the violation evidence only.`
+    : `\n:white_check_mark: All *${params.itemCount}* items have AFTER photos.`;
+
+  return {
+    type: 'modal',
+    callback_id: SUBMISSION_REVIEW_MODAL_CALLBACK_ID,
+    private_metadata: params.privateMetadata,
+    title: { type: 'plain_text', text: 'Submission report' },
+    submit: { type: 'plain_text', text: 'Generate PDF' },
+    close: { type: 'plain_text', text: 'Cancel' },
+    blocks: [
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `Generating the DOB submission report for *${params.violationLabel}* (NOI ${params.noiNumber}).${coverageWarning}\nThe PDF will be posted to this channel for a final look before you file it with the city.`,
+        },
+      },
+      { type: 'divider' },
+      {
+        type: 'input',
+        block_id: 'contact_name_block',
+        label: { type: 'plain_text', text: 'Contact name (cover letter)' },
+        element: { type: 'plain_text_input', action_id: 'contact_name', initial_value: params.contact.name },
+      },
+      {
+        type: 'input',
+        block_id: 'contact_company_block',
+        label: { type: 'plain_text', text: 'Company' },
+        element: { type: 'plain_text_input', action_id: 'contact_company', initial_value: params.contact.company },
+      },
+      {
+        type: 'input',
+        block_id: 'contact_email_block',
+        label: { type: 'plain_text', text: 'Contact email' },
+        element: { type: 'plain_text_input', action_id: 'contact_email', initial_value: params.contact.email },
+      },
+      {
+        type: 'input',
+        block_id: 'contact_phone_block',
+        optional: true,
+        label: { type: 'plain_text', text: 'Contact phone' },
+        element: {
+          type: 'plain_text_input',
+          action_id: 'contact_phone',
+          ...(params.contact.phone ? { initial_value: params.contact.phone } : {}),
+        },
+      },
+    ],
+  };
+}
+
+export function buildReportDeliveredBlocks(params: {
+  violationLabel: string;
+  pageCount: number;
+  buttonValue: string; // JSON {violationId, pdfPath}
+  dashboardUrl: string;
+}): KnownBlock[] {
+  return [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `:page_facing_up: Submission report for *${params.violationLabel}* is ready above (${params.pageCount} pages).\nReview it, file it with the city, then mark it submitted so the tracker stays honest.`,
+      },
+    },
+    {
+      type: 'actions',
+      elements: [
+        {
+          type: 'button',
+          style: 'primary',
+          action_id: MARK_SUBMITTED_ACTION_ID,
+          text: { type: 'plain_text', text: '🏛️ Mark as submitted' },
+          value: params.buttonValue,
+        },
+      ],
+    },
+    {
+      type: 'context',
+      elements: [
+        { type: 'mrkdwn', text: `<${params.dashboardUrl}|View in dashboard>` },
+      ],
+    },
+  ];
+}
+
+export function buildMarkSubmittedModal(violationLabel: string, privateMetadata: string): View {
+  return {
+    type: 'modal',
+    callback_id: MARK_SUBMITTED_MODAL_CALLBACK_ID,
+    private_metadata: privateMetadata,
+    title: { type: 'plain_text', text: 'Mark as submitted' },
+    submit: { type: 'plain_text', text: 'Mark submitted' },
+    close: { type: 'plain_text', text: 'Cancel' },
+    blocks: [
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `Marking *${violationLabel}* as submitted to the city. Only do this after the report has actually been filed.`,
+        },
+      },
+      {
+        type: 'input',
+        block_id: 'confirmation_number_block',
+        optional: true,
+        label: { type: 'plain_text', text: 'City confirmation number' },
+        element: { type: 'plain_text_input', action_id: 'confirmation_number' },
+      },
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------

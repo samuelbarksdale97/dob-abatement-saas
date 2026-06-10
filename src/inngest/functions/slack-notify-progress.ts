@@ -52,6 +52,8 @@ export const slackNotifyWorkOrderStatus = inngest.createFunction(
           violationLabel: label,
           detail,
           dashboardUrl: dashboardUrl(violationId),
+          // Repairs done → next human step is the submission report
+          offerReportForViolationId: status === 'COMPLETED' ? violationId : undefined,
         }),
       });
     });

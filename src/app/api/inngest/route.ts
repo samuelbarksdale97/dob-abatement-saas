@@ -10,6 +10,7 @@ import {
   slackNotifyWorkOrderStatus,
   slackNotifyContractorPhotos,
 } from '@/inngest/functions/slack-notify-progress';
+import { slackGenerateSubmission } from '@/inngest/functions/slack-generate-submission';
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
@@ -21,5 +22,6 @@ export const { GET, POST, PUT } = serve({
     slackAssignContractor,
     slackNotifyWorkOrderStatus,
     slackNotifyContractorPhotos,
+    slackGenerateSubmission,
   ], // deadlineCheck removed temporarily
 });

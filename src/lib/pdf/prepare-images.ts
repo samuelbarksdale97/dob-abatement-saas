@@ -67,15 +67,6 @@ export async function fetchImageAsDataUrl(imageUrl: string): Promise<string> {
   });
 }
 
-/**
- * Get the natural dimensions of an image from its data URL.
- * Returns { width, height } in pixels.
- */
-export function getImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => reject(new Error('Failed to read image dimensions'));
-    img.src = dataUrl;
-  });
-}
+// getImageDimensions moved to ./image-dimensions (no react-pdf import) so the
+// server-side Slack PDF path can use it; re-exported for existing callers.
+export { getImageDimensions } from './image-dimensions';
