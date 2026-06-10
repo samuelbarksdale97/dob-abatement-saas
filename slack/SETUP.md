@@ -27,8 +27,9 @@ returns an HTML login page with HTTP 200 instead of an error — we reject
 ## One-time setup (Sam, ~10 minutes)
 
 1. **Create the app:** https://api.slack.com/apps → *Create New App* → *From a
-   manifest* → pick the test workspace → paste `slack/manifest.yaml` with
-   `<BASE_URL>` replaced (see "Local dev" below for the tunnel URL).
+   manifest* → pick the test workspace → switch the dialog to **JSON** and
+   paste `slack/manifest.json` with `<BASE_URL>` replaced (see "Local dev"
+   below for the tunnel URL).
 2. **Install to workspace** (Settings → Install App). Approve the scopes.
 3. **Collect credentials** into `.env.local` (and Vercel env for prod):
 
@@ -81,7 +82,7 @@ re-paste the manifest with `<BASE_URL>` = the tunnel URL.
 | Modal submission → Inngest enqueue | `src/app/api/slack/interactions/route.ts` |
 | URL-verification handshake | `src/app/api/slack/events/route.ts` |
 | Download → store → trigger parse → poll → post results | `src/inngest/functions/slack-ingest-noi.ts` |
-| App manifest | `slack/manifest.yaml` |
+| App manifest | `slack/manifest.json` |
 
 Design notes:
 - **No Bolt.** The handoff suggested Bolt-on-Next, but Bolt expects to own the

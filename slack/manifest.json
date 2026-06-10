@@ -1,0 +1,48 @@
+{
+    "display_information": {
+        "name": "Yoke Bot",
+        "description": "Run the DOB abatement workflow from Slack — upload NOIs, track violations, assign contractors.",
+        "background_color": "#1a1a2e"
+    },
+    "features": {
+        "bot_user": {
+            "display_name": "yoke-abatement",
+            "always_online": true
+        },
+        "slash_commands": [
+            {
+                "command": "/noi",
+                "url": "<BASE_URL>/api/slack/commands",
+                "description": "Upload a Notice of Infraction PDF for parsing",
+                "usage_hint": "opens an upload dialog",
+                "should_escape": false
+            }
+        ]
+    },
+    "oauth_config": {
+        "scopes": {
+            "bot": [
+                "commands",
+                "chat:write",
+                "chat:write.customize",
+                "files:read",
+                "files:write",
+                "im:write"
+            ]
+        }
+    },
+    "settings": {
+        "interactivity": {
+            "is_enabled": true,
+            "request_url": "<BASE_URL>/api/slack/interactions"
+        },
+        "event_subscriptions": {
+            "request_url": "<BASE_URL>/api/slack/events",
+            "bot_events": []
+        },
+        "org_deploy_enabled": false,
+        "socket_mode_enabled": false,
+        "token_rotation_enabled": false,
+        "is_mcp_enabled": false
+    }
+}
