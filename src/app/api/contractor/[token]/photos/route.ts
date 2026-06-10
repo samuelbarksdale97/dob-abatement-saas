@@ -89,7 +89,7 @@ export async function POST(
     // 7. Get work order with violation_id
     const { data: workOrder, error: workOrderError } = await supabase
       .from('work_orders')
-      .select('id, violation_id, contractor_name')
+      .select('id, violation_id, contractor_name, status')
       .eq('id', work_order_id)
       .single();
 
@@ -244,6 +244,27 @@ export async function POST(
           photoType: photo_type,
         },
       });
+
+      // The auto_progress DB trigger can flip the work order to COMPLETED
+      // when this upload gives every item an AFTER photo — that completion
+      // bypasses the status route, so its Slack event must be fired here.
+      if (photo_type === 'AFTER' && workOrder.status !== 'COMPLETED') {
+        const { data: afterUpload } = await supabase
+          .from('work_orders')
+          .select('status')
+          .eq('id', workOrder.id)
+          .single();
+        if (afterUpload?.status === 'COMPLETED') {
+          await inngest.send({
+            name: 'contractor/status.updated',
+            data: {
+              workOrderId: workOrder.id,
+              violationId: workOrder.violation_id,
+              status: 'COMPLETED',
+            },
+          });
+        }
+      }
     } catch (slackEventError) {
       console.error('Failed to enqueue Slack photo event:', slackEventError);
     }
