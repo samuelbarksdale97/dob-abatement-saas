@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { validateContractorToken } from '@/lib/contractor-auth';
+import { inngest } from '@/inngest/client';
 
 type WorkOrderStatus = 'ASSIGNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
 
@@ -108,6 +109,22 @@ export async function PATCH(
       .from('violations')
       .update({ status: violationStatus })
       .eq('id', workOrder.violation_id);
+
+    // 7b. Mirror progress into Slack (no-ops if Slack isn't configured)
+    if (status === 'IN_PROGRESS' || status === 'COMPLETED') {
+      try {
+        await inngest.send({
+          name: 'contractor/status.updated',
+          data: {
+            workOrderId: work_order_id,
+            violationId: workOrder.violation_id,
+            status,
+          },
+        });
+      } catch (slackEventError) {
+        console.error('Failed to enqueue Slack progress event:', slackEventError);
+      }
+    }
 
     // 8. Return updated work order
     return NextResponse.json(

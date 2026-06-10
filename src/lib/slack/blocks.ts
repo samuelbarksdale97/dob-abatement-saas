@@ -1,6 +1,9 @@
 import type { View, KnownBlock } from '@slack/web-api';
 import { NOI_FILE_INPUT_ACTION_ID, NOI_UPLOAD_MODAL_CALLBACK_ID } from './payload';
 
+export const ASSIGN_CONTRACTOR_ACTION_ID = 'assign_contractor';
+export const ASSIGN_CONTRACTOR_MODAL_CALLBACK_ID = 'assign_contractor_modal';
+
 /**
  * Modal opened by /noi — a single file_input that accepts one NOI PDF.
  * private_metadata carries the channel the command was invoked from so the
@@ -75,6 +78,7 @@ export function buildParseResultBlocks(
   items: ParsedItemSummary[],
   photoCount: number,
   dashboardUrl: string,
+  violationId?: string,
 ): KnownBlock[] {
   const money = (n: number | null) =>
     n == null ? '—' : `$${n.toLocaleString('en-US')}`;
@@ -129,7 +133,311 @@ export function buildParseResultBlocks(
     ],
   });
 
+  if (violationId) {
+    blocks.push({
+      type: 'actions',
+      elements: [
+        {
+          type: 'button',
+          style: 'primary',
+          action_id: ASSIGN_CONTRACTOR_ACTION_ID,
+          text: { type: 'plain_text', text: '🔧 Assign contractor' },
+          value: violationId,
+        },
+      ],
+    });
+  }
+
   return blocks;
+}
+
+// ---------------------------------------------------------------------------
+// Inspector-photo thread replies (posted under the parse-result message)
+// ---------------------------------------------------------------------------
+
+export interface ItemPhotoGroup {
+  label: string; // e.g. "#3 — IPMC § 304.13 · 2nd floor hallway"
+  photos: Array<{ url: string; altText: string }>;
+}
+
+const MAX_PHOTOS_PER_ITEM = 4;
+
+/**
+ * One thread reply per violation item that has matched inspector photos —
+ * keeps each photo visually attached to the violation it documents without
+ * blowing past Block Kit's one-image-per-block / 50-blocks-per-message caps.
+ */
+export function buildItemPhotoBlocks(group: ItemPhotoGroup): KnownBlock[] {
+  const blocks: KnownBlock[] = [
+    { type: 'section', text: { type: 'mrkdwn', text: `*${group.label}*` } },
+  ];
+  for (const photo of group.photos.slice(0, MAX_PHOTOS_PER_ITEM)) {
+    blocks.push({
+      type: 'image',
+      image_url: photo.url,
+      alt_text: photo.altText,
+    });
+  }
+  if (group.photos.length > MAX_PHOTOS_PER_ITEM) {
+    blocks.push({
+      type: 'context',
+      elements: [
+        { type: 'mrkdwn', text: `…${group.photos.length - MAX_PHOTOS_PER_ITEM} more in the dashboard.` },
+      ],
+    });
+  }
+  return blocks;
+}
+
+// ---------------------------------------------------------------------------
+// Assign-contractor modal
+// ---------------------------------------------------------------------------
+
+export interface ContractorOption {
+  name: string;
+  email: string;
+  phone?: string | null;
+}
+
+export function buildAssignContractorModal(
+  contractors: ContractorOption[],
+  violationLabel: string,
+  privateMetadata: string,
+): View {
+  const blocks: KnownBlock[] = [
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: `Assigning a contractor to *${violationLabel}*.\nThey'll get an email with a secure link to view the work order and upload repair photos — no Slack or login needed on their end.` },
+    },
+  ];
+
+  if (contractors.length > 0) {
+    blocks.push({
+      type: 'input',
+      block_id: 'contractor_select_block',
+      optional: true,
+      label: { type: 'plain_text', text: 'Choose an existing contractor' },
+      element: {
+        type: 'static_select',
+        action_id: 'contractor_select',
+        placeholder: { type: 'plain_text', text: 'Select a contractor' },
+        options: contractors.slice(0, 100).map((c) => ({
+          text: { type: 'plain_text' as const, text: `${c.name} (${c.email})`.slice(0, 75) },
+          value: JSON.stringify({ name: c.name, email: c.email, phone: c.phone ?? null }).slice(0, 2000),
+        })),
+      },
+    });
+    blocks.push({
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: '— or add a new contractor below —' }],
+    });
+  }
+
+  blocks.push(
+    {
+      type: 'input',
+      block_id: 'new_contractor_name_block',
+      optional: true,
+      label: { type: 'plain_text', text: 'New contractor name' },
+      element: { type: 'plain_text_input', action_id: 'new_contractor_name' },
+    },
+    {
+      type: 'input',
+      block_id: 'new_contractor_email_block',
+      optional: true,
+      label: { type: 'plain_text', text: 'New contractor email' },
+      element: { type: 'plain_text_input', action_id: 'new_contractor_email' },
+    },
+    {
+      type: 'input',
+      block_id: 'new_contractor_phone_block',
+      optional: true,
+      label: { type: 'plain_text', text: 'Phone (optional)' },
+      element: { type: 'plain_text_input', action_id: 'new_contractor_phone' },
+    },
+    {
+      type: 'input',
+      block_id: 'due_date_block',
+      optional: true,
+      label: { type: 'plain_text', text: 'Repair due date' },
+      element: { type: 'datepicker', action_id: 'due_date' },
+    },
+    {
+      type: 'input',
+      block_id: 'notes_block',
+      optional: true,
+      label: { type: 'plain_text', text: 'Notes for the contractor' },
+      element: { type: 'plain_text_input', action_id: 'notes', multiline: true },
+    },
+  );
+
+  return {
+    type: 'modal',
+    callback_id: ASSIGN_CONTRACTOR_MODAL_CALLBACK_ID,
+    private_metadata: privateMetadata,
+    title: { type: 'plain_text', text: 'Assign contractor' },
+    submit: { type: 'plain_text', text: 'Assign & send link' },
+    close: { type: 'plain_text', text: 'Cancel' },
+    blocks,
+  };
+}
+
+export function buildWorkOrderConfirmBlocks(params: {
+  contractorName: string;
+  contractorEmail: string;
+  violationLabel: string;
+  dueDate: string | null;
+  dashboardUrl: string;
+}): KnownBlock[] {
+  return [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `:hammer_and_wrench: *${params.contractorName}* has been assigned to *${params.violationLabel}*.\nThey've been emailed a secure work-order link (valid 30 days)${params.dueDate ? ` — repairs due *${params.dueDate}*` : ''}.`,
+      },
+    },
+    {
+      type: 'context',
+      elements: [
+        {
+          type: 'mrkdwn',
+          text: `Sent to ${params.contractorEmail} · progress updates will post here automatically · <${params.dashboardUrl}|view in dashboard>`,
+        },
+      ],
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Contractor progress updates
+// ---------------------------------------------------------------------------
+
+export function buildProgressBlocks(params: {
+  kind: 'status' | 'photos';
+  contractorName: string;
+  violationLabel: string;
+  detail: string;
+  dashboardUrl: string;
+}): KnownBlock[] {
+  const emoji = params.kind === 'photos' ? ':camera_with_flash:' : ':construction:';
+  return [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `${emoji} *${params.contractorName}* — ${params.violationLabel}\n${params.detail}`,
+      },
+    },
+    {
+      type: 'context',
+      elements: [
+        { type: 'mrkdwn', text: `<${params.dashboardUrl}|Review in dashboard>` },
+      ],
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// App Home snapshot
+// ---------------------------------------------------------------------------
+
+export interface AppHomeData {
+  statusCounts: Record<string, number>;
+  upcomingDeadlines: Array<{
+    noticeId: string | null;
+    address: string | null;
+    deadline: string;
+    status: string;
+  }>;
+  activeWorkOrders: Array<{
+    contractorName: string;
+    address: string | null;
+    status: string;
+    dueDate: string | null;
+  }>;
+  dashboardUrl: string;
+}
+
+const STATUS_LABELS: Array<{ key: string; label: string }> = [
+  { key: 'PARSING', label: '⏳ Parsing' },
+  { key: 'PARSED', label: '📋 Needs contractor' },
+  { key: 'ASSIGNED', label: '🔧 Assigned' },
+  { key: 'IN_PROGRESS', label: '🚧 In progress' },
+  { key: 'PHOTOS_UPLOADED', label: '📸 Photos in — needs review' },
+  { key: 'READY_FOR_SUBMISSION', label: '📤 Ready to submit' },
+  { key: 'SUBMITTED', label: '🏛️ Submitted to city' },
+];
+
+export function buildAppHomeView(data: AppHomeData): View {
+  const blocks: KnownBlock[] = [
+    {
+      type: 'header',
+      text: { type: 'plain_text', text: 'Abatement snapshot' },
+    },
+    {
+      type: 'context',
+      elements: [
+        { type: 'mrkdwn', text: 'Where every violation stands right now. Run `/noi` in any channel to add a new Notice of Infraction.' },
+      ],
+    },
+    { type: 'divider' },
+  ];
+
+  const statusLines = STATUS_LABELS
+    .filter((s) => (data.statusCounts[s.key] ?? 0) > 0)
+    .map((s) => `${s.label}: *${data.statusCounts[s.key]}*`);
+  blocks.push({
+    type: 'section',
+    text: {
+      type: 'mrkdwn',
+      text: statusLines.length > 0 ? statusLines.join('\n') : '_No active violations — all clear._ :tada:',
+    },
+  });
+
+  if (data.upcomingDeadlines.length > 0) {
+    blocks.push({ type: 'divider' });
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*⏰ Next abatement deadlines*' },
+    });
+    for (const d of data.upcomingDeadlines) {
+      blocks.push({
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*${d.deadline}* — ${d.address ?? d.noticeId ?? 'unknown'} _(${d.status.toLowerCase().replace(/_/g, ' ')})_`,
+        },
+      });
+    }
+  }
+
+  if (data.activeWorkOrders.length > 0) {
+    blocks.push({ type: 'divider' });
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*🔧 Open work orders*' },
+    });
+    for (const wo of data.activeWorkOrders) {
+      blocks.push({
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*${wo.contractorName}* — ${wo.address ?? 'address TBD'} · ${wo.status.toLowerCase().replace(/_/g, ' ')}${wo.dueDate ? ` · due ${wo.dueDate}` : ''}`,
+        },
+      });
+    }
+  }
+
+  blocks.push({ type: 'divider' });
+  blocks.push({
+    type: 'context',
+    elements: [
+      { type: 'mrkdwn', text: `<${data.dashboardUrl}|Open the full dashboard> for photo review, reports, and history.` },
+    ],
+  });
+
+  return { type: 'home', blocks };
 }
 
 export function buildParseFailedBlocks(filename: string, reason: string): KnownBlock[] {

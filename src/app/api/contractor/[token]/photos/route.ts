@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { validateContractorToken } from '@/lib/contractor-auth';
+import { inngest } from '@/inngest/client';
 import { appendFileSync } from 'fs';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -88,7 +89,7 @@ export async function POST(
     // 7. Get work order with violation_id
     const { data: workOrder, error: workOrderError } = await supabase
       .from('work_orders')
-      .select('id, violation_id')
+      .select('id, violation_id, contractor_name')
       .eq('id', work_order_id)
       .single();
 
@@ -229,6 +230,23 @@ export async function POST(
     if (urlError) {
       // Photo uploaded but URL generation failed - not critical
       console.error('Failed to generate signed URL:', urlError);
+    }
+
+    // 12b. Mirror upload into Slack — debounced per violation on the Inngest
+    // side, so photo bursts become one message. No-op if Slack isn't set up.
+    if (photo_type === 'AFTER') {
+      try {
+        await inngest.send({
+          name: 'contractor/photos.uploaded',
+          data: {
+            violationId: workOrder.violation_id,
+            workOrderId: workOrder.id,
+            contractorName: workOrder.contractor_name,
+          },
+        });
+      } catch (slackEventError) {
+        console.error('Failed to enqueue Slack photo event:', slackEventError);
+      }
     }
 
     // 13. Return success

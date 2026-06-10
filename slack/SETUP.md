@@ -37,6 +37,7 @@ returns an HTML login page with HTTP 200 instead of an error — we reject
    SLACK_BOT_TOKEN=xoxb-...        # OAuth & Permissions → Bot User OAuth Token
    SLACK_SIGNING_SECRET=...        # Basic Information → App Credentials
    SLACK_ORG_ID=ecaaac47-5f73-4d13-b00a-6f706ce37bdc   # Yoke org (single-workspace app → fixed org)
+   SLACK_DEFAULT_CHANNEL=C0XXXXXXX   # channel ID for contractor-progress posts (right-click channel → Copy link → ID is the C... segment)
    ```
 
 4. **Invite the bot** to the test channel: `/invite @yoke-abatement`.
@@ -97,12 +98,33 @@ Design notes:
   single-workspace internal app. Multi-workspace would need a
   `slack_teams → orgs` table — and triggers Marketplace review (HANDOFF §8).
 
+## Slice 2 (built): photos, contractor assignment, progress, App Home
+
+- **Inspector photos** thread under the parse-results card — one reply per
+  violation item, image blocks from 7-day Supabase signed URLs
+  (`slack-ingest-noi.ts`, `post-photo-threads` step).
+- **Assign contractor**: button on the results card → modal (existing
+  contractors dropdown or new-contractor fields + due date + notes) → shared
+  `src/lib/work-orders.ts` (also used by the web route) → contractor gets the
+  same `/contractor/[token]` email → confirmation posts to the channel.
+- **Contractor progress** → Slack: the token portal's status + photo routes
+  fire Inngest events (`contractor/status.updated`, `contractor/photos.uploaded`);
+  `slack-notify-progress.ts` posts to `SLACK_DEFAULT_CHANNEL` (photo bursts
+  debounced to one message per 2 min). No-ops if the env var is unset.
+- **App Home**: opening the bot's Home tab publishes a live snapshot —
+  status counts, next 5 deadlines, open work orders (`events/route.ts`).
+  Requires the manifest re-paste below.
+
+**After pulling this slice:** re-paste `slack/manifest.json` in the app's
+*App Manifest* page (adds App Home + the `app_home_opened` event), then set
+`SLACK_DEFAULT_CHANNEL` in `.env.local`. If Slack asks to verify the events
+URL, hit *Verify* — the handler answers the challenge.
+
 ## Next slices (per HANDOFF §7 table)
 
-1. Assign contractor: button on the results card → modal with
-   `external_select` of contractors → existing `/api/work-orders` logic.
-2. Contractor progress: post back into the channel when the token portal
-   receives photos.
-3. Submission report: generate via existing jsPDF lib, deliver into Slack via
+1. Human review checkpoint: Approve/Edit modal before generating the
+   submission report.
+2. Submission report: generate via existing jsPDF lib, deliver into Slack via
    `files.getUploadURLExternal` → `files.completeUploadExternal`
    (`files:write` is already in the manifest).
+3. Deadline reminders mirrored to Slack when `deadline-check.ts` is re-enabled.

@@ -5,6 +5,11 @@
         "background_color": "#1a1a2e"
     },
     "features": {
+        "app_home": {
+            "home_tab_enabled": true,
+            "messages_tab_enabled": true,
+            "messages_tab_read_only_enabled": true
+        },
         "bot_user": {
             "display_name": "yoke-abatement",
             "always_online": true
@@ -38,7 +43,7 @@
         },
         "event_subscriptions": {
             "request_url": "https://alongside-plus-privatize.ngrok-free.dev/api/slack/events",
-            "bot_events": []
+            "bot_events": ["app_home_opened"]
         },
         "org_deploy_enabled": false,
         "socket_mode_enabled": false,

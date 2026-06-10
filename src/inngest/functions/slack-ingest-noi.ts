@@ -5,6 +5,7 @@ import {
   buildParseStartedBlocks,
   buildParseResultBlocks,
   buildParseFailedBlocks,
+  buildItemPhotoBlocks,
 } from '@/lib/slack/blocks';
 import type { SlackUploadedFile } from '@/lib/slack/payload';
 
@@ -109,7 +110,7 @@ export const slackIngestNOI = inngest.createFunction(
       }
     }
 
-    await step.run('post-parse-result', async () => {
+    const resultTs = await step.run('post-parse-result', async (): Promise<string | null> => {
       const supabase = createAdminClient();
       const dashboardUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? 'https://yoke.nexark.ai'}/dashboard/${violationId}`;
 
@@ -129,7 +130,7 @@ export const slackIngestNOI = inngest.createFunction(
           .select('id', { count: 'exact', head: true })
           .eq('violation_id', violationId);
 
-        await slack.chat.postMessage({
+        const posted = await slack.chat.postMessage({
           channel: channelId,
           text: `NOI parsed: ${violation?.notice_id ?? file.name}`,
           blocks: buildParseResultBlocks(
@@ -150,8 +151,10 @@ export const slackIngestNOI = inngest.createFunction(
             })),
             photoCount ?? 0,
             dashboardUrl,
+            violationId,
           ),
         });
+        return posted.ts ?? null;
       } else if (finalStatus === 'duplicate' || finalStatus === 'duplicate_pending') {
         await slack.chat.postMessage({
           channel: channelId,
@@ -173,7 +176,77 @@ export const slackIngestNOI = inngest.createFunction(
           ),
         });
       }
+      return null;
     });
+
+    // Thread the matched inspector photos under the results card — one reply
+    // per violation item so each photo sits next to the violation it proves.
+    if (finalStatus === 'completed' && resultTs) {
+      await step.run('post-photo-threads', async () => {
+        const supabase = createAdminClient();
+        const { data: photos } = await supabase
+          .from('photos')
+          .select('storage_path, matched_violation_code, violation_item_id, page_number')
+          .eq('violation_id', violationId)
+          .eq('photo_type', 'INSPECTOR')
+          .order('page_number');
+        if (!photos || photos.length === 0) return { posted: 0 };
+
+        const { data: items } = await supabase
+          .from('violation_items')
+          .select('id, item_number, violation_code, specific_location')
+          .eq('violation_id', violationId)
+          .order('item_number');
+
+        // Group photos by item (violation_item_id when matched, else code)
+        const groups = new Map<string, { label: string; paths: string[] }>();
+        for (const photo of photos) {
+          const item = (items ?? []).find((it) =>
+            photo.violation_item_id
+              ? it.id === photo.violation_item_id
+              : it.violation_code === photo.matched_violation_code,
+          );
+          const key = item?.id ?? photo.matched_violation_code ?? 'unmatched';
+          const label = item
+            ? `#${item.item_number} — ${item.violation_code}${item.specific_location ? ` · ${item.specific_location}` : ''}`
+            : photo.matched_violation_code
+              ? `${photo.matched_violation_code} (unmatched)`
+              : 'Additional evidence';
+          const group = groups.get(key) ?? { label, paths: [] };
+          group.paths.push(photo.storage_path);
+          groups.set(key, group);
+        }
+
+        let posted = 0;
+        for (const group of groups.values()) {
+          // Signed URLs must outlive Slack's image fetch + human review: 7 days.
+          const signed = await Promise.all(
+            group.paths.map((p) =>
+              supabase.storage.from('noi-pdfs').createSignedUrl(p, 60 * 60 * 24 * 7),
+            ),
+          );
+          const urls = signed
+            .map((s) => s.data?.signedUrl)
+            .filter((u): u is string => Boolean(u));
+          if (urls.length === 0) continue;
+
+          await slack.chat.postMessage({
+            channel: channelId,
+            thread_ts: resultTs,
+            text: `Inspector photos — ${group.label}`,
+            blocks: buildItemPhotoBlocks({
+              label: group.label,
+              photos: urls.map((url, i) => ({
+                url,
+                altText: `Inspector photo ${i + 1} for ${group.label}`,
+              })),
+            }),
+          });
+          posted++;
+        }
+        return { posted };
+      });
+    }
 
     return { violationId, finalStatus };
   },

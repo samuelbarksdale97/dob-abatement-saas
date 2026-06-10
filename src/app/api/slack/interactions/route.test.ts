@@ -110,3 +110,70 @@ describe('POST /api/slack/interactions', () => {
     expect(sendMock).not.toHaveBeenCalled();
   });
 });
+
+const assignSubmission = (stateValues: object) => ({
+  type: 'view_submission',
+  user: { id: 'U123' },
+  view: {
+    callback_id: 'assign_contractor_modal',
+    private_metadata: JSON.stringify({ violationId: 'v-77', channelId: 'C456' }),
+    state: { values: stateValues },
+  },
+});
+
+describe('POST /api/slack/interactions — assign contractor submission', () => {
+  beforeEach(() => sendMock.mockClear());
+
+  it('enqueues slack/contractor.assign for an existing contractor selection', async () => {
+    const res = await POST(slackRequest(assignSubmission({
+      contractor_select_block: {
+        contractor_select: {
+          selected_option: { value: JSON.stringify({ name: 'Bob', email: 'bob@build.com', phone: null }) },
+        },
+      },
+      due_date_block: { due_date: { selected_date: '2026-06-25' } },
+    })));
+    expect(res.status).toBe(200);
+    expect(sendMock).toHaveBeenCalledOnce();
+    expect(sendMock.mock.calls[0][0]).toMatchObject({
+      name: 'slack/contractor.assign',
+      data: {
+        violationId: 'v-77',
+        channelId: 'C456',
+        contractorName: 'Bob',
+        contractorEmail: 'bob@build.com',
+        dueDate: '2026-06-25',
+      },
+    });
+  });
+
+  it('prefers explicit new-contractor fields over a selection', async () => {
+    const res = await POST(slackRequest(assignSubmission({
+      contractor_select_block: {
+        contractor_select: { selected_option: { value: JSON.stringify({ name: 'Bob', email: 'bob@build.com' }) } },
+      },
+      new_contractor_name_block: { new_contractor_name: { value: 'New Co' } },
+      new_contractor_email_block: { new_contractor_email: { value: 'new@co.com' } },
+    })));
+    expect(res.status).toBe(200);
+    expect(sendMock.mock.calls[0][0].data.contractorEmail).toBe('new@co.com');
+  });
+
+  it('returns a validation error when neither selection nor new contractor given', async () => {
+    const res = await POST(slackRequest(assignSubmission({})));
+    const body = await res.json();
+    expect(body.response_action).toBe('errors');
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid new-contractor email', async () => {
+    const res = await POST(slackRequest(assignSubmission({
+      new_contractor_name_block: { new_contractor_name: { value: 'New Co' } },
+      new_contractor_email_block: { new_contractor_email: { value: 'not-an-email' } },
+    })));
+    const body = await res.json();
+    expect(body.response_action).toBe('errors');
+    expect(body.errors.new_contractor_email_block).toBeDefined();
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+});
