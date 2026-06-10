@@ -8,6 +8,8 @@ import {
   buildItemPhotoBlocks,
 } from '@/lib/slack/blocks';
 import type { SlackUploadedFile } from '@/lib/slack/payload';
+import { groupInspectorPhotos } from '@/lib/slack/photo-groups';
+import { renderPdfPages } from '@/lib/pdf/render-page-server';
 
 const POLL_INTERVAL = '15s';
 const MAX_POLLS = 40; // ~10 minutes
@@ -181,12 +183,15 @@ export const slackIngestNOI = inngest.createFunction(
 
     // Thread the matched inspector photos under the results card — one reply
     // per violation item so each photo sits next to the violation it proves.
+    // Inspector "photos" are PDF page references, not image files, so the
+    // evidence pages are rendered to PNG server-side first (Slack image
+    // blocks reject non-image URLs with invalid_blocks).
     if (finalStatus === 'completed' && resultTs) {
       await step.run('post-photo-threads', async () => {
         const supabase = createAdminClient();
         const { data: photos } = await supabase
           .from('photos')
-          .select('storage_path, matched_violation_code, violation_item_id, page_number')
+          .select('matched_violation_code, violation_item_id, page_number')
           .eq('violation_id', violationId)
           .eq('photo_type', 'INSPECTOR')
           .order('page_number');
@@ -198,35 +203,42 @@ export const slackIngestNOI = inngest.createFunction(
           .eq('violation_id', violationId)
           .order('item_number');
 
-        // Group photos by item (violation_item_id when matched, else code)
-        const groups = new Map<string, { label: string; paths: string[] }>();
-        for (const photo of photos) {
-          const item = (items ?? []).find((it) =>
-            photo.violation_item_id
-              ? it.id === photo.violation_item_id
-              : it.violation_code === photo.matched_violation_code,
-          );
-          const key = item?.id ?? photo.matched_violation_code ?? 'unmatched';
-          const label = item
-            ? `#${item.item_number} — ${item.violation_code}${item.specific_location ? ` · ${item.specific_location}` : ''}`
-            : photo.matched_violation_code
-              ? `${photo.matched_violation_code} (unmatched)`
-              : 'Additional evidence';
-          const group = groups.get(key) ?? { label, paths: [] };
-          group.paths.push(photo.storage_path);
-          groups.set(key, group);
+        const groups = groupInspectorPhotos(photos, items ?? []);
+        const allPages = [...new Set(groups.flatMap((g) => g.pageNumbers))];
+        if (allPages.length === 0) return { posted: 0 };
+
+        // Render the evidence pages from the NOI PDF to PNGs
+        const { data: pdfBlob, error: downloadError } = await supabase.storage
+          .from('noi-pdfs')
+          .download(pdfStoragePath);
+        if (!pdfBlob) {
+          throw new Error(`PDF download for page render failed: ${downloadError?.message}`);
+        }
+        const rendered = await renderPdfPages(
+          Buffer.from(await pdfBlob.arrayBuffer()),
+          allPages,
+          2.0,
+        );
+
+        // Store each PNG in the noi-renders bucket (noi-pdfs only allows
+        // application/pdf) and sign a URL that outlives review (7 days).
+        const urlByPage = new Map<number, string>();
+        for (const page of rendered) {
+          const renderPath = `${violationId}/page_${page.pageNumber}.png`;
+          const { error: uploadError } = await supabase.storage
+            .from('noi-renders')
+            .upload(renderPath, page.buffer, { contentType: 'image/png', upsert: true });
+          if (uploadError) continue;
+          const { data: signed } = await supabase.storage
+            .from('noi-renders')
+            .createSignedUrl(renderPath, 60 * 60 * 24 * 7);
+          if (signed?.signedUrl) urlByPage.set(page.pageNumber, signed.signedUrl);
         }
 
         let posted = 0;
-        for (const group of groups.values()) {
-          // Signed URLs must outlive Slack's image fetch + human review: 7 days.
-          const signed = await Promise.all(
-            group.paths.map((p) =>
-              supabase.storage.from('noi-pdfs').createSignedUrl(p, 60 * 60 * 24 * 7),
-            ),
-          );
-          const urls = signed
-            .map((s) => s.data?.signedUrl)
+        for (const group of groups) {
+          const urls = group.pageNumbers
+            .map((n) => urlByPage.get(n))
             .filter((u): u is string => Boolean(u));
           if (urls.length === 0) continue;
 
@@ -244,7 +256,7 @@ export const slackIngestNOI = inngest.createFunction(
           });
           posted++;
         }
-        return { posted };
+        return { posted, pagesRendered: rendered.length };
       });
     }
 
