@@ -1,0 +1,45 @@
+# Slack app manifest — DOB Abatement (Yoke)
+# Create the app at https://api.slack.com/apps → "Create New App" → "From a manifest"
+# and paste this file. Replace <BASE_URL> with the public URL of the app:
+#   - local dev:  an ngrok/cloudflared tunnel to localhost:3006
+#   - production: https://yoke.nexark.ai
+#
+# Internal single-workspace app — do NOT distribute (keeps full rate limits,
+# avoids Marketplace review; see HANDOFF §8).
+
+display_information:
+  name: Yoke Abatement
+  description: Run the DOB abatement workflow from Slack — upload NOIs, track violations, assign contractors.
+  background_color: "#1a1a2e"
+
+features:
+  bot_user:
+    display_name: yoke-abatement
+    always_online: true
+  slash_commands:
+    - command: /noi
+      url: <BASE_URL>/api/slack/commands
+      description: Upload a Notice of Infraction PDF for parsing
+      usage_hint: opens an upload dialog
+      should_escape: false
+
+oauth_config:
+  scopes:
+    bot:
+      - commands        # /noi slash command
+      - chat:write      # post parse results / progress
+      - chat:write.customize
+      - files:read      # required for file_input + downloading uploaded PDFs
+      - files:write     # later: deliver generated submission PDFs into Slack
+      - im:write        # DM fallback when no channel context
+
+settings:
+  interactivity:
+    is_enabled: true
+    request_url: <BASE_URL>/api/slack/interactions
+  event_subscriptions:
+    request_url: <BASE_URL>/api/slack/events
+    bot_events: []      # add file_shared later for drag-drop-in-channel ingestion
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
