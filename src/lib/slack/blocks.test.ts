@@ -3,8 +3,10 @@ import {
   buildParseResultBlocks,
   buildItemPhotoBlocks,
   buildAssignContractorModal,
+  buildContractorPhotosBlocks,
   buildAppHomeView,
   ASSIGN_CONTRACTOR_ACTION_ID,
+  CONTRACTOR_CHANGE_ACTION_ID,
 } from './blocks';
 
 const violation = {
@@ -109,6 +111,62 @@ describe('buildAssignContractorModal', () => {
     expect(ids).toContain('new_contractor_name_block');
     expect(ids).toContain('new_contractor_email_block');
     expect(ids).toContain('due_date_block');
+  });
+
+  it('collapses chooser + new-contractor fields once a contractor is selected', () => {
+    const view = buildAssignContractorModal(contractors, '125 Court St', '{}', {
+      selected: { name: 'Bob Builders', email: 'bob@build.com' },
+      initialDueDate: '2026-06-25',
+      initialNotes: 'side door code 4421',
+    });
+    const ids = view.blocks.map((b) => ('block_id' in b ? b.block_id : null));
+    expect(ids).not.toContain('contractor_select_block');
+    expect(ids).not.toContain('new_contractor_name_block');
+    expect(ids).toContain('selected_contractor_block');
+    expect(ids).toContain('due_date_block');
+
+    const json = JSON.stringify(view.blocks);
+    expect(json).toContain('Bob Builders');
+    expect(json).toContain(CONTRACTOR_CHANGE_ACTION_ID); // escape hatch
+    expect(json).toContain('2026-06-25'); // due date carried over
+    expect(json).toContain('side door code 4421'); // notes carried over
+  });
+});
+
+describe('buildContractorPhotosBlocks', () => {
+  it('shows progress count and inlines the photos with item titles', () => {
+    const blocks = buildContractorPhotosBlocks({
+      contractorName: 'Bob Builders',
+      violationLabel: '125 Court St (NOI-1)',
+      itemsWithAfter: 2,
+      totalItems: 5,
+      photos: [
+        { url: 'https://signed.example/a.jpg', title: '#1 — IPMC § 304.13 · AFTER' },
+        { url: 'https://signed.example/b.jpg', title: '#2 — IPMC § 304.13 · BEFORE' },
+      ],
+      dashboardUrl: 'https://x/d/1',
+    });
+    expect(JSON.stringify(blocks[0])).toContain('2 of 5');
+    const images = blocks.filter((b) => b.type === 'image');
+    expect(images).toHaveLength(2);
+    expect(JSON.stringify(images[0])).toContain('AFTER');
+  });
+
+  it('caps inline photos at 4 and notes the overflow', () => {
+    const photos = Array.from({ length: 7 }, (_, i) => ({
+      url: `https://signed.example/${i}.jpg`,
+      title: `photo ${i}`,
+    }));
+    const blocks = buildContractorPhotosBlocks({
+      contractorName: 'Bob',
+      violationLabel: 'x',
+      itemsWithAfter: 1,
+      totalItems: 5,
+      photos,
+      dashboardUrl: 'https://x',
+    });
+    expect(blocks.filter((b) => b.type === 'image')).toHaveLength(4);
+    expect(JSON.stringify(blocks)).toContain('3 more in this batch');
   });
 });
 

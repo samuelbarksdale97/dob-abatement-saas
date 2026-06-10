@@ -215,10 +215,21 @@ export interface ContractorOption {
   phone?: string | null;
 }
 
+export const CONTRACTOR_SELECT_ACTION_ID = 'contractor_select';
+export const CONTRACTOR_CHANGE_ACTION_ID = 'contractor_change';
+
+export interface AssignModalOptions {
+  /** When set, the modal collapses to a confirmation of this contractor */
+  selected?: ContractorOption | null;
+  initialDueDate?: string | null;
+  initialNotes?: string | null;
+}
+
 export function buildAssignContractorModal(
   contractors: ContractorOption[],
   violationLabel: string,
   privateMetadata: string,
+  opts: AssignModalOptions = {},
 ): View {
   const blocks: KnownBlock[] = [
     {
@@ -227,63 +238,94 @@ export function buildAssignContractorModal(
     },
   ];
 
-  if (contractors.length > 0) {
+  if (opts.selected) {
+    // A contractor is picked: collapse the chooser + new-contractor fields
+    // down to a confirmation with an escape hatch.
     blocks.push({
-      type: 'input',
-      block_id: 'contractor_select_block',
-      optional: true,
-      label: { type: 'plain_text', text: 'Choose an existing contractor' },
-      element: {
-        type: 'static_select',
-        action_id: 'contractor_select',
-        placeholder: { type: 'plain_text', text: 'Select a contractor' },
-        options: contractors.slice(0, 100).map((c) => ({
-          text: { type: 'plain_text' as const, text: `${c.name} (${c.email})`.slice(0, 75) },
-          value: JSON.stringify({ name: c.name, email: c.email, phone: c.phone ?? null }).slice(0, 2000),
-        })),
+      type: 'section',
+      block_id: 'selected_contractor_block',
+      text: {
+        type: 'mrkdwn',
+        text: `:bust_in_silhouette: Assigning to *${opts.selected.name}* (${opts.selected.email})`,
+      },
+      accessory: {
+        type: 'button',
+        action_id: CONTRACTOR_CHANGE_ACTION_ID,
+        text: { type: 'plain_text', text: 'Change' },
       },
     });
-    blocks.push({
-      type: 'context',
-      elements: [{ type: 'mrkdwn', text: '— or add a new contractor below —' }],
-    });
+  } else {
+    if (contractors.length > 0) {
+      blocks.push({
+        type: 'input',
+        block_id: 'contractor_select_block',
+        optional: true,
+        dispatch_action: true,
+        label: { type: 'plain_text', text: 'Choose an existing contractor' },
+        element: {
+          type: 'static_select',
+          action_id: CONTRACTOR_SELECT_ACTION_ID,
+          placeholder: { type: 'plain_text', text: 'Select a contractor' },
+          options: contractors.slice(0, 100).map((c) => ({
+            text: { type: 'plain_text' as const, text: `${c.name} (${c.email})`.slice(0, 75) },
+            value: JSON.stringify({ name: c.name, email: c.email, phone: c.phone ?? null }).slice(0, 2000),
+          })),
+        },
+      });
+      blocks.push({
+        type: 'context',
+        elements: [{ type: 'mrkdwn', text: '— or add a new contractor below —' }],
+      });
+    }
+
+    blocks.push(
+      {
+        type: 'input',
+        block_id: 'new_contractor_name_block',
+        optional: true,
+        label: { type: 'plain_text', text: 'New contractor name' },
+        element: { type: 'plain_text_input', action_id: 'new_contractor_name' },
+      },
+      {
+        type: 'input',
+        block_id: 'new_contractor_email_block',
+        optional: true,
+        label: { type: 'plain_text', text: 'New contractor email' },
+        element: { type: 'plain_text_input', action_id: 'new_contractor_email' },
+      },
+      {
+        type: 'input',
+        block_id: 'new_contractor_phone_block',
+        optional: true,
+        label: { type: 'plain_text', text: 'Phone (optional)' },
+        element: { type: 'plain_text_input', action_id: 'new_contractor_phone' },
+      },
+    );
   }
 
   blocks.push(
     {
       type: 'input',
-      block_id: 'new_contractor_name_block',
-      optional: true,
-      label: { type: 'plain_text', text: 'New contractor name' },
-      element: { type: 'plain_text_input', action_id: 'new_contractor_name' },
-    },
-    {
-      type: 'input',
-      block_id: 'new_contractor_email_block',
-      optional: true,
-      label: { type: 'plain_text', text: 'New contractor email' },
-      element: { type: 'plain_text_input', action_id: 'new_contractor_email' },
-    },
-    {
-      type: 'input',
-      block_id: 'new_contractor_phone_block',
-      optional: true,
-      label: { type: 'plain_text', text: 'Phone (optional)' },
-      element: { type: 'plain_text_input', action_id: 'new_contractor_phone' },
-    },
-    {
-      type: 'input',
       block_id: 'due_date_block',
       optional: true,
       label: { type: 'plain_text', text: 'Repair due date' },
-      element: { type: 'datepicker', action_id: 'due_date' },
+      element: {
+        type: 'datepicker',
+        action_id: 'due_date',
+        ...(opts.initialDueDate ? { initial_date: opts.initialDueDate } : {}),
+      },
     },
     {
       type: 'input',
       block_id: 'notes_block',
       optional: true,
       label: { type: 'plain_text', text: 'Notes for the contractor' },
-      element: { type: 'plain_text_input', action_id: 'notes', multiline: true },
+      element: {
+        type: 'plain_text_input',
+        action_id: 'notes',
+        multiline: true,
+        ...(opts.initialNotes ? { initial_value: opts.initialNotes } : {}),
+      },
     },
   );
 
@@ -352,6 +394,58 @@ export function buildProgressBlocks(params: {
       ],
     },
   ];
+}
+
+const MAX_PROGRESS_PHOTOS = 4;
+
+/**
+ * Contractor photo-upload update with the photos inline, so the team sees
+ * the actual work in the channel the moment it lands (one debounced message
+ * per upload burst).
+ */
+export function buildContractorPhotosBlocks(params: {
+  contractorName: string;
+  violationLabel: string;
+  itemsWithAfter: number;
+  totalItems: number;
+  photos: Array<{ url: string; title: string }>;
+  dashboardUrl: string;
+}): KnownBlock[] {
+  const blocks: KnownBlock[] = [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `:camera_with_flash: *${params.contractorName}* uploaded repair photos — *${params.violationLabel}*\n*${params.itemsWithAfter} of ${params.totalItems}* items now have AFTER photos.`,
+      },
+    },
+  ];
+
+  for (const photo of params.photos.slice(0, MAX_PROGRESS_PHOTOS)) {
+    blocks.push({
+      type: 'image',
+      image_url: photo.url,
+      title: { type: 'plain_text', text: photo.title.slice(0, 2000) },
+      alt_text: photo.title.slice(0, 2000),
+    });
+  }
+  if (params.photos.length > MAX_PROGRESS_PHOTOS) {
+    blocks.push({
+      type: 'context',
+      elements: [
+        { type: 'mrkdwn', text: `…and ${params.photos.length - MAX_PROGRESS_PHOTOS} more in this batch.` },
+      ],
+    });
+  }
+
+  blocks.push({
+    type: 'context',
+    elements: [
+      { type: 'mrkdwn', text: `<${params.dashboardUrl}|Review all photos in dashboard>` },
+    ],
+  });
+
+  return blocks;
 }
 
 // ---------------------------------------------------------------------------

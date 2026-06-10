@@ -7,7 +7,10 @@ import {
 import {
   ASSIGN_CONTRACTOR_ACTION_ID,
   ASSIGN_CONTRACTOR_MODAL_CALLBACK_ID,
+  CONTRACTOR_SELECT_ACTION_ID,
+  CONTRACTOR_CHANGE_ACTION_ID,
   buildAssignContractorModal,
+  type ContractorOption,
 } from '@/lib/slack/blocks';
 import { getSlackClient } from '@/lib/slack/client';
 import { createAdminClient } from '@/lib/supabase/server';
@@ -47,6 +50,12 @@ export async function POST(request: NextRequest) {
     const action = payload.actions?.[0];
     if (action?.action_id === ASSIGN_CONTRACTOR_ACTION_ID) {
       return handleAssignContractorButton(payload, action);
+    }
+    if (action?.action_id === CONTRACTOR_SELECT_ACTION_ID) {
+      return handleContractorSelected(payload, action);
+    }
+    if (action?.action_id === CONTRACTOR_CHANGE_ACTION_ID) {
+      return handleContractorChange(payload);
     }
   }
 
@@ -136,6 +145,103 @@ async function handleAssignContractorButton(
   return new NextResponse('', { status: 200 });
 }
 
+interface ModalViewState {
+  id: string;
+  private_metadata?: string;
+  state?: {
+    values?: Record<string, Record<string, {
+      selected_option?: { value?: string };
+      selected_date?: string;
+      value?: string;
+    }>>;
+  };
+}
+
+function readDueDateAndNotes(view: ModalViewState) {
+  const values = view.state?.values ?? {};
+  return {
+    initialDueDate: values.due_date_block?.due_date?.selected_date ?? null,
+    initialNotes: values.notes_block?.notes?.value ?? null,
+  };
+}
+
+/**
+ * Existing contractor picked in the modal — collapse the chooser and the
+ * new-contractor fields into a confirmation row, carrying over anything
+ * already typed into due date / notes. The pick is stashed in
+ * private_metadata so submission doesn't depend on the removed blocks.
+ */
+async function handleContractorSelected(
+  payload: { view: ModalViewState },
+  action: { selected_option?: { value?: string } },
+) {
+  const raw = action.selected_option?.value;
+  if (!raw) return new NextResponse('', { status: 200 });
+
+  let selected: ContractorOption;
+  try {
+    selected = JSON.parse(raw);
+  } catch {
+    return new NextResponse('', { status: 200 });
+  }
+
+  let meta: Record<string, unknown> = {};
+  try {
+    meta = JSON.parse(payload.view.private_metadata || '{}');
+  } catch { /* keep empty */ }
+  meta.selected = selected;
+
+  const violationLabel = await violationLabelFor(meta.violationId as string | undefined);
+
+  await getSlackClient().views.update({
+    view_id: payload.view.id,
+    view: buildAssignContractorModal([], violationLabel, JSON.stringify(meta), {
+      selected,
+      ...readDueDateAndNotes(payload.view),
+    }),
+  });
+  return new NextResponse('', { status: 200 });
+}
+
+/** "Change" tapped — restore the full chooser modal. */
+async function handleContractorChange(payload: { view: ModalViewState }) {
+  let meta: Record<string, unknown> = {};
+  try {
+    meta = JSON.parse(payload.view.private_metadata || '{}');
+  } catch { /* keep empty */ }
+  delete meta.selected;
+
+  const supabase = createAdminClient();
+  const [violationLabel, { data: contractors }] = await Promise.all([
+    violationLabelFor(meta.violationId as string | undefined),
+    supabase
+      .from('contractors')
+      .select('name, email, phone')
+      .eq('org_id', process.env.SLACK_ORG_ID)
+      .eq('active', true)
+      .order('last_assigned_at', { ascending: false })
+      .limit(50),
+  ]);
+
+  await getSlackClient().views.update({
+    view_id: payload.view.id,
+    view: buildAssignContractorModal(contractors ?? [], violationLabel, JSON.stringify(meta), {
+      ...readDueDateAndNotes(payload.view),
+    }),
+  });
+  return new NextResponse('', { status: 200 });
+}
+
+async function violationLabelFor(violationId: string | undefined): Promise<string> {
+  if (!violationId) return 'this violation';
+  const { data: violation } = await createAdminClient()
+    .from('violations')
+    .select('notice_id, infraction_address')
+    .eq('id', violationId)
+    .single();
+  return violation?.infraction_address ?? violation?.notice_id ?? 'this violation';
+}
+
 async function handleAssignContractorSubmission(payload: {
   view: {
     private_metadata?: string;
@@ -159,9 +265,17 @@ async function handleAssignContractorSubmission(payload: {
   const dueDate = get('due_date_block', 'due_date')?.selected_date ?? null;
   const notes = get('notes_block', 'notes')?.value?.trim() ?? null;
 
+  let metaSelected: ContractorOption | null = null;
+  try {
+    metaSelected = JSON.parse(payload.view.private_metadata || '{}').selected ?? null;
+  } catch { /* no stashed selection */ }
+
   let contractor: { name: string; email: string; phone?: string | null } | null = null;
   if (newName && newEmail) {
     contractor = { name: newName, email: newEmail, phone: newPhone || null };
+  } else if (metaSelected?.name && metaSelected?.email) {
+    // Collapsed modal: the chooser blocks are gone; the pick lives in metadata
+    contractor = metaSelected;
   } else if (selected) {
     try {
       contractor = JSON.parse(selected);

@@ -234,19 +234,18 @@ export async function POST(
 
     // 12b. Mirror upload into Slack — debounced per violation on the Inngest
     // side, so photo bursts become one message. No-op if Slack isn't set up.
-    if (photo_type === 'AFTER') {
-      try {
-        await inngest.send({
-          name: 'contractor/photos.uploaded',
-          data: {
-            violationId: workOrder.violation_id,
-            workOrderId: workOrder.id,
-            contractorName: workOrder.contractor_name,
-          },
-        });
-      } catch (slackEventError) {
-        console.error('Failed to enqueue Slack photo event:', slackEventError);
-      }
+    try {
+      await inngest.send({
+        name: 'contractor/photos.uploaded',
+        data: {
+          violationId: workOrder.violation_id,
+          workOrderId: workOrder.id,
+          contractorName: workOrder.contractor_name,
+          photoType: photo_type,
+        },
+      });
+    } catch (slackEventError) {
+      console.error('Failed to enqueue Slack photo event:', slackEventError);
     }
 
     // 13. Return success
