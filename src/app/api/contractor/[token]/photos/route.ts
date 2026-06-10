@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { validateContractorToken } from '@/lib/contractor-auth';
 import { inngest } from '@/inngest/client';
+import { sniffImageFormat, normalizeToJpeg } from '@/lib/images/normalize';
 import { appendFileSync } from 'fs';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -136,11 +137,28 @@ export async function POST(
 
     console.log('Uploading to storage:', { storagePath, fileSize: file.size, fileType: file.type });
 
-    const fileBuffer = await file.arrayBuffer();
+    // Normalize iPhone HEIC to JPEG at ingestion — downstream consumers
+    // (Slack image blocks, Chrome dashboards, server-side PDF generation)
+    // can't decode HEIC, and the native canvas lib segfaults on it.
+    let fileBuffer: ArrayBuffer | Buffer = await file.arrayBuffer();
+    let contentType = file.type;
+    let storedSize = file.size;
+    if (sniffImageFormat(Buffer.from(fileBuffer)) === 'heic') {
+      try {
+        const jpeg = await normalizeToJpeg(Buffer.from(fileBuffer));
+        fileBuffer = jpeg;
+        contentType = 'image/jpeg';
+        storedSize = jpeg.length;
+        console.log('Converted HEIC upload to JPEG:', { storagePath, storedSize });
+      } catch (conversionError) {
+        console.error('HEIC conversion failed, storing original:', conversionError);
+      }
+    }
+
     const { data: uploadData, error: uploadError } = await supabase.storage
       .from('contractor-photos')
       .upload(storagePath, fileBuffer, {
-        contentType: file.type,
+        contentType,
         upsert: false,
       });
 
@@ -171,8 +189,8 @@ export async function POST(
         .from('photos')
         .update({
           storage_path: uploadData.path,
-          file_size: file.size,
-          mime_type: file.type,
+          file_size: storedSize,
+          mime_type: contentType,
           status: 'PENDING_REVIEW',
         })
         .eq('id', existingPhoto.id)
@@ -204,8 +222,8 @@ export async function POST(
           violation_item_id,
           photo_type,
           storage_path: uploadData.path,
-          file_size: file.size,
-          mime_type: file.type,
+          file_size: storedSize,
+          mime_type: contentType,
           status: 'PENDING_REVIEW',
           metadata: inspector_photo_id ? { inspector_photo_id } : {},
         })

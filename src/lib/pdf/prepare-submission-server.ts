@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { renderPdfPages } from './render-page-server';
+import { normalizeToJpegDataUrl } from '@/lib/images/normalize';
 import type { SubmissionPdfData, SubmissionPdfItem } from './generate-submission';
 
 export interface SubmissionContact {
@@ -79,15 +80,17 @@ export async function buildSubmissionPdfDataServer(
       .from('noi-pdfs')
       .download(violation.pdf_storage_path);
     if (!pdfBlob) throw new Error(`NOI PDF download failed: ${dlErr?.message}`);
+    // 1.5x + JPEG matches the web pipeline — PNG embeds at 2x produced a
+    // 61MB submission PDF; JPEG brings it down ~10x
     const rendered = await renderPdfPages(
       Buffer.from(await pdfBlob.arrayBuffer()),
       neededPages,
-      2.0,
+      1.5,
     );
     for (const page of rendered) {
       inspectorDataUrlByPage.set(
         page.pageNumber,
-        `data:image/png;base64,${page.buffer.toString('base64')}`,
+        await normalizeToJpegDataUrl(page.buffer),
       );
     }
   }
@@ -165,15 +168,3 @@ export async function buildSubmissionPdfDataServer(
   return { data, noticeId: violation.notice_id };
 }
 
-/**
- * Re-encode an uploaded contractor photo to a JPEG data URL via
- * @napi-rs/canvas — normalizes JPEG/PNG/WebP for jsPDF; formats canvas can't
- * decode (e.g. HEIC) throw and the photo is skipped by the caller.
- */
-async function normalizeToJpegDataUrl(buffer: Buffer): Promise<string> {
-  const { loadImage, createCanvas } = await import('@napi-rs/canvas');
-  const img = await loadImage(buffer);
-  const canvas = createCanvas(img.width, img.height);
-  canvas.getContext('2d').drawImage(img, 0, 0);
-  return canvas.toDataURL('image/jpeg', 0.85);
-}
