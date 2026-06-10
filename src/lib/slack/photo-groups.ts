@@ -14,13 +14,28 @@ export interface ViolationItemRow {
   item_number: number | string | null;
   violation_code: string | null;
   specific_location: string | null;
+  priority?: string | null;
+  fine?: number | null;
+  task_description?: string | null;
 }
 
 export interface PhotoGroup {
+  /** numeric item number when matched; unmatched groups sort last */
+  sortKey: number;
   label: string;
+  priority: string | null;
+  fine: number | null;
+  location: string | null;
+  taskDescription: string | null;
   pageNumbers: number[];
 }
 
+/**
+ * Groups photos by violation item (violation_item_id when matched, falling
+ * back to code), carrying the item's fine/priority/location/task so each
+ * thread reply can stand on its own. Returned in item-number order — photos
+ * arrive in PDF-page order, which is not the order a human reads the items.
+ */
 export function groupInspectorPhotos(
   photos: InspectorPhotoRow[],
   items: ViolationItemRow[],
@@ -36,18 +51,41 @@ export function groupInspectorPhotos(
         : it.violation_code === photo.matched_violation_code,
     );
     const key = item?.id ?? photo.matched_violation_code ?? 'unmatched';
-    const label = item
-      ? `#${item.item_number} — ${item.violation_code}${item.specific_location ? ` · ${item.specific_location}` : ''}`
-      : photo.matched_violation_code
-        ? `${photo.matched_violation_code} (unmatched)`
-        : 'Additional evidence';
 
-    const group = groups.get(key) ?? { label, pageNumbers: [] };
+    let group = groups.get(key);
+    if (!group) {
+      const itemNumber = item ? Number(item.item_number) : NaN;
+      group = item
+        ? {
+            sortKey: Number.isFinite(itemNumber) ? itemNumber : Number.MAX_SAFE_INTEGER - 2,
+            label: `#${item.item_number} — ${item.violation_code}`,
+            priority: item.priority ?? null,
+            fine: item.fine ?? null,
+            location: item.specific_location,
+            taskDescription: item.task_description ?? null,
+            pageNumbers: [],
+          }
+        : {
+            sortKey: photo.matched_violation_code
+              ? Number.MAX_SAFE_INTEGER - 1
+              : Number.MAX_SAFE_INTEGER,
+            label: photo.matched_violation_code
+              ? `${photo.matched_violation_code} (unmatched)`
+              : 'Additional evidence',
+            priority: null,
+            fine: null,
+            location: null,
+            taskDescription: null,
+            pageNumbers: [],
+          };
+      groups.set(key, group);
+    }
     if (!group.pageNumbers.includes(photo.page_number)) {
       group.pageNumbers.push(photo.page_number);
     }
-    groups.set(key, group);
   }
 
-  return [...groups.values()];
+  return [...groups.values()].sort(
+    (a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label),
+  );
 }

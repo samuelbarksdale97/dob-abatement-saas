@@ -199,7 +199,7 @@ export const slackIngestNOI = inngest.createFunction(
 
         const { data: items } = await supabase
           .from('violation_items')
-          .select('id, item_number, violation_code, specific_location')
+          .select('id, item_number, violation_code, specific_location, priority, fine, task_description')
           .eq('violation_id', violationId)
           .order('item_number');
 
@@ -248,6 +248,10 @@ export const slackIngestNOI = inngest.createFunction(
             text: `Inspector photos — ${group.label}`,
             blocks: buildItemPhotoBlocks({
               label: group.label,
+              priority: group.priority,
+              fine: group.fine,
+              location: group.location,
+              taskDescription: group.taskDescription,
               photos: urls.map((url, i) => ({
                 url,
                 altText: `Inspector photo ${i + 1} for ${group.label}`,

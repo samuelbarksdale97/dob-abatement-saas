@@ -56,6 +56,31 @@ describe('buildItemPhotoBlocks', () => {
     const overflow = blocks.find((b) => b.type === 'context');
     expect(JSON.stringify(overflow)).toContain('2 more');
   });
+
+  it('shows the fine, priority, location, and task next to the photos', () => {
+    const blocks = buildItemPhotoBlocks({
+      label: '#2 — IPMC § 304.13',
+      fine: 1000,
+      priority: 'P2',
+      location: 'basement',
+      taskDescription: 'Patch and paint the damaged wall section.',
+      photos: [{ url: 'https://signed.example/p.png', altText: 'photo' }],
+    });
+    const header = JSON.stringify(blocks[0]);
+    expect(header).toContain('$1,000 fine');
+    expect(header).toContain('P2');
+    expect(header).toContain('basement');
+    expect(header).toContain('Patch and paint');
+  });
+
+  it('omits missing fields without leaving separators behind', () => {
+    const blocks = buildItemPhotoBlocks({
+      label: '#3 — IPMC § 605.1',
+      photos: [{ url: 'https://signed.example/p.png', altText: 'photo' }],
+    });
+    const text = (blocks[0] as { text: { text: string } }).text.text;
+    expect(text).toBe('*#3 — IPMC § 605.1*');
+  });
 });
 
 describe('buildAssignContractorModal', () => {

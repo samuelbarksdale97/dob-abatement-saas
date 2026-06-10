@@ -156,7 +156,11 @@ export function buildParseResultBlocks(
 // ---------------------------------------------------------------------------
 
 export interface ItemPhotoGroup {
-  label: string; // e.g. "#3 — IPMC § 304.13 · 2nd floor hallway"
+  label: string; // e.g. "#3 — IPMC § 304.13"
+  priority?: string | null;
+  fine?: number | null;
+  location?: string | null;
+  taskDescription?: string | null;
   photos: Array<{ url: string; altText: string }>;
 }
 
@@ -166,10 +170,22 @@ const MAX_PHOTOS_PER_ITEM = 4;
  * One thread reply per violation item that has matched inspector photos —
  * keeps each photo visually attached to the violation it documents without
  * blowing past Block Kit's one-image-per-block / 50-blocks-per-message caps.
+ * Carries the item's fine/priority/location/task so the reply stands on its
+ * own: look at the photo, see what it costs and what has to be done.
  */
 export function buildItemPhotoBlocks(group: ItemPhotoGroup): KnownBlock[] {
+  const money = (n: number) => `$${n.toLocaleString('en-US')}`;
+
+  const headlineParts = [`*${group.label}*`];
+  if (group.fine != null) headlineParts.push(`*${money(group.fine)} fine*`);
+  if (group.priority) headlineParts.push(group.priority);
+  if (group.location) headlineParts.push(group.location);
+
+  let text = headlineParts.join('  ·  ');
+  if (group.taskDescription) text += `\n${group.taskDescription}`;
+
   const blocks: KnownBlock[] = [
-    { type: 'section', text: { type: 'mrkdwn', text: `*${group.label}*` } },
+    { type: 'section', text: { type: 'mrkdwn', text: text.slice(0, 3000) } },
   ];
   for (const photo of group.photos.slice(0, MAX_PHOTOS_PER_ITEM)) {
     blocks.push({
