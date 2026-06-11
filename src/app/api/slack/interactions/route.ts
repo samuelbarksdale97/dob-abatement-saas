@@ -11,11 +11,13 @@ import {
   CONTRACTOR_CHANGE_ACTION_ID,
   GENERATE_REPORT_ACTION_ID,
   MARK_SUBMITTED_ACTION_ID,
+  UPLOAD_NOI_HOME_ACTION_ID,
   SUBMISSION_REVIEW_MODAL_CALLBACK_ID,
   MARK_SUBMITTED_MODAL_CALLBACK_ID,
   buildAssignContractorModal,
   buildSubmissionReviewModal,
   buildMarkSubmittedModal,
+  buildNoiUploadModal,
   type ContractorOption,
 } from '@/lib/slack/blocks';
 import { getSlackClient } from '@/lib/slack/client';
@@ -74,6 +76,18 @@ export async function POST(request: NextRequest) {
     }
     if (action?.action_id === MARK_SUBMITTED_ACTION_ID) {
       return handleMarkSubmittedButton(payload, action);
+    }
+    if (action?.action_id === UPLOAD_NOI_HOME_ACTION_ID) {
+      // App Home has no channel context — results go to the team progress
+      // channel (or DM the user if none is configured).
+      await getSlackClient().views.open({
+        trigger_id: payload.trigger_id,
+        view: buildNoiUploadModal(JSON.stringify({
+          channelId: process.env.SLACK_DEFAULT_CHANNEL ?? payload.user?.id,
+          userId: payload.user?.id,
+        })),
+      });
+      return new NextResponse('', { status: 200 });
     }
   }
 

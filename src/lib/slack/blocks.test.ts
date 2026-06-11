@@ -295,4 +295,21 @@ describe('buildAppHomeView', () => {
     });
     expect(JSON.stringify(view.blocks)).toContain('all clear');
   });
+
+  it('always leads with an upload-NOI button that explains the workflow', () => {
+    const view = buildAppHomeView({
+      statusCounts: {},
+      buildings: [],
+      upcomingDeadlines: [],
+      activeWorkOrders: [],
+      dashboardUrl: 'https://x',
+    });
+    const actions = view.blocks.find((b) => b.type === 'actions') as {
+      elements: Array<{ action_id: string }>;
+    };
+    expect(actions.elements[0].action_id).toBe('upload_noi_from_home');
+    const text = JSON.stringify(view.blocks);
+    expect(text).toContain('Upload a new NOI');
+    expect(text).toContain('whole workflow kicks off automatically');
+  });
 });

@@ -667,6 +667,8 @@ const STATUS_LABELS: Array<{ key: string; label: string }> = [
   { key: 'SUBMITTED', label: '🏛️ Submitted to city' },
 ];
 
+export const UPLOAD_NOI_HOME_ACTION_ID = 'upload_noi_from_home';
+
 export function buildAppHomeView(data: AppHomeData): View {
   const blocks: KnownBlock[] = [
     {
@@ -674,9 +676,27 @@ export function buildAppHomeView(data: AppHomeData): View {
       text: { type: 'plain_text', text: 'Abatement snapshot' },
     },
     {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: '*Received a new Notice of Infraction?* Upload the PDF here and the whole workflow kicks off automatically: violations and inspector photos get extracted, you assign a contractor, their repair progress streams in, and the final city submission report is generated — all without leaving Slack.',
+      },
+    },
+    {
+      type: 'actions',
+      elements: [
+        {
+          type: 'button',
+          style: 'primary',
+          action_id: UPLOAD_NOI_HOME_ACTION_ID,
+          text: { type: 'plain_text', text: '📄 Upload a new NOI' },
+        },
+      ],
+    },
+    {
       type: 'context',
       elements: [
-        { type: 'mrkdwn', text: 'Where every violation stands right now. Run `/noi` in any channel to add a new Notice of Infraction.' },
+        { type: 'mrkdwn', text: 'Tip: `/noi` in any channel does the same thing, with results posted to that channel.' },
       ],
     },
     { type: 'divider' },
