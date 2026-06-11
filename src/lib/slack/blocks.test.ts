@@ -276,7 +276,7 @@ describe('buildAppHomeView', () => {
     const text = JSON.stringify(view.blocks);
     expect(text).toContain('By building');
     expect(text).toContain('3/5 completed');
-    expect(text).toContain('▓▓▓░░'); // 3 of 5 filled
+    expect(text).toContain('🟩🟩🟩⬜⬜'); // 3 of 5 filled, green = done
     expect(text).toContain('OVERDUE — was due 2026-05-01');
     expect(text).toContain('$12,400 in fines');
     expect(text).toContain('Unit 2B × 2');

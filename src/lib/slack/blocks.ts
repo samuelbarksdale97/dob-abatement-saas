@@ -649,12 +649,12 @@ export interface AppHomeData {
 
 const MAX_HOME_BUILDINGS = 10;
 
-/** Unicode progress bar, one cell per NOI up to 8, scaled beyond that. */
+/** Emoji progress bar (green = done), one cell per NOI up to 8, scaled beyond. */
 function progressBar(done: number, total: number): string {
   if (total <= 0) return '';
   const width = Math.min(total, 8);
   const filled = Math.round((done / total) * width);
-  return '▓'.repeat(filled) + '░'.repeat(width - filled);
+  return '🟩'.repeat(filled) + '⬜'.repeat(width - filled);
 }
 
 const STATUS_LABELS: Array<{ key: string; label: string }> = [
