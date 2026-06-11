@@ -80,13 +80,18 @@ export async function POST(request: NextRequest) {
     if (action?.action_id === UPLOAD_NOI_HOME_ACTION_ID) {
       // App Home has no channel context — results go to the team progress
       // channel (or DM the user if none is configured).
-      await getSlackClient().views.open({
-        trigger_id: payload.trigger_id,
-        view: buildNoiUploadModal(JSON.stringify({
-          channelId: process.env.SLACK_DEFAULT_CHANNEL ?? payload.user?.id,
-          userId: payload.user?.id,
-        })),
-      });
+      try {
+        await getSlackClient().views.open({
+          trigger_id: payload.trigger_id,
+          view: buildNoiUploadModal(JSON.stringify({
+            channelId: process.env.SLACK_DEFAULT_CHANNEL ?? payload.user?.id,
+            userId: payload.user?.id,
+          })),
+        });
+      } catch (error) {
+        // Expired/used trigger_id (e.g. ack arrived late) — log, don't 500
+        console.error('App Home upload modal open failed:', error);
+      }
       return new NextResponse('', { status: 200 });
     }
   }
