@@ -616,9 +616,15 @@ export function buildMarkSubmittedModal(violationLabel: string, privateMetadata:
 
 export interface AppHomeBuilding {
   address: string;
-  noiCount: number;
+  /** all NOIs ever for this building (minus duplicates) */
+  totalCount: number;
+  /** NOIs that reached SUBMITTED / APPROVED / CLOSED */
+  completedCount: number;
   totalFines: number;
+  /** earliest deadline among NOIs still open */
   nextDeadline: string | null;
+  /** true when that deadline is already in the past */
+  overdue: boolean;
   /** e.g. ["Unit 2B × 2", "Unit 4A"] — multiple NOIs per unit made visible */
   unitSummaries: string[];
 }
@@ -642,6 +648,14 @@ export interface AppHomeData {
 }
 
 const MAX_HOME_BUILDINGS = 10;
+
+/** Unicode progress bar, one cell per NOI up to 8, scaled beyond that. */
+function progressBar(done: number, total: number): string {
+  if (total <= 0) return '';
+  const width = Math.min(total, 8);
+  const filled = Math.round((done / total) * width);
+  return '▓'.repeat(filled) + '░'.repeat(width - filled);
+}
 
 const STATUS_LABELS: Array<{ key: string; label: string }> = [
   { key: 'PARSING', label: '⏳ Parsing' },
@@ -687,12 +701,17 @@ export function buildAppHomeView(data: AppHomeData): View {
     });
     const money = (n: number) => `$${n.toLocaleString('en-US')}`;
     for (const b of data.buildings.slice(0, MAX_HOME_BUILDINGS)) {
+      const deadline = !b.nextDeadline
+        ? null
+        : b.overdue
+          ? `:rotating_light: *OVERDUE — was due ${b.nextDeadline}*`
+          : `next deadline *${b.nextDeadline}*`;
       const headline = [
         `*${b.address}*`,
-        `${b.noiCount} active NOI${b.noiCount === 1 ? '' : 's'}`,
+        `${progressBar(b.completedCount, b.totalCount)} ${b.completedCount}/${b.totalCount} completed`,
         b.totalFines > 0 ? `${money(b.totalFines)} in fines` : null,
-        b.nextDeadline ? `next deadline *${b.nextDeadline}*` : null,
-      ].filter(Boolean).join(' · ');
+        deadline,
+      ].filter(Boolean).join('  ·  ');
       blocks.push({
         type: 'section',
         text: {

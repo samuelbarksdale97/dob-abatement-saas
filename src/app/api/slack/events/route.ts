@@ -50,12 +50,14 @@ async function publishAppHome(slackUserId: string) {
   if (!orgId) return;
 
   const supabase = createAdminClient();
-  const [{ data: violations }, { data: workOrders }] = await Promise.all([
+  // All violations (not just active) so per-building progress is countable;
+  // duplicate-flagged records are noise, not workload.
+  const [{ data: allViolations }, { data: workOrders }] = await Promise.all([
     supabase
       .from('violations')
-      .select('status, notice_id, infraction_address, abatement_deadline, total_fines, property_id, properties(address), units(unit_number)')
+      .select('status, parse_status, notice_id, infraction_address, abatement_deadline, total_fines, property_id, properties(address), units(unit_number)')
       .eq('org_id', orgId)
-      .in('status', ACTIVE_STATUSES),
+      .not('parse_status', 'in', '(duplicate,duplicate_pending)'),
     supabase
       .from('work_orders')
       .select('contractor_name, status, due_date, violations(infraction_address)')
@@ -64,42 +66,54 @@ async function publishAppHome(slackUserId: string) {
       .limit(10),
   ]);
 
+  const COMPLETED_STATUSES = ['SUBMITTED', 'APPROVED', 'CLOSED'];
+  const violations = (allViolations ?? []).filter((v) => ACTIVE_STATUSES.includes(v.status));
+
   const statusCounts: Record<string, number> = {};
-  for (const v of violations ?? []) {
+  for (const v of violations) {
     statusCounts[v.status] = (statusCounts[v.status] ?? 0) + 1;
   }
 
   // Group by building — a property can carry several NOIs (and a unit can
-  // carry several too); surface that concentration instead of a flat list.
-  type ViolationRow = NonNullable<typeof violations>[number];
+  // carry several too); show progress per building, not just inventory.
+  type ViolationRow = NonNullable<typeof allViolations>[number];
   const one = <T,>(rel: T | T[] | null): T | null => (Array.isArray(rel) ? rel[0] ?? null : rel);
+  const today = new Date().toISOString().slice(0, 10);
   const byBuilding = new Map<string, ViolationRow[]>();
-  for (const v of violations ?? []) {
+  for (const v of allViolations ?? []) {
     const key = v.property_id ?? `addr:${v.infraction_address ?? 'unknown'}`;
     byBuilding.set(key, [...(byBuilding.get(key) ?? []), v]);
   }
   const buildings = [...byBuilding.values()]
     .map((vs) => {
+      const open = vs.filter((v) => !COMPLETED_STATUSES.includes(v.status));
       const unitCounts = new Map<string, number>();
       for (const v of vs) {
         const unit = one(v.units)?.unit_number;
         if (unit) unitCounts.set(unit, (unitCounts.get(unit) ?? 0) + 1);
       }
-      const deadlines = vs
+      const openDeadlines = open
         .map((v) => v.abatement_deadline)
         .filter(Boolean)
         .sort() as string[];
+      const nextDeadline = openDeadlines[0] ?? null;
       return {
         address: one(vs[0].properties)?.address ?? vs[0].infraction_address ?? 'Unknown address',
-        noiCount: vs.length,
+        totalCount: vs.length,
+        completedCount: vs.length - open.length,
         totalFines: vs.reduce((sum, v) => sum + (v.total_fines ?? 0), 0),
-        nextDeadline: deadlines[0] ?? null,
+        nextDeadline,
+        overdue: nextDeadline != null && nextDeadline.slice(0, 10) < today,
         unitSummaries: [...unitCounts.entries()].map(
           ([unit, count]) => (count > 1 ? `Unit ${unit} × ${count}` : `Unit ${unit}`),
         ),
       };
     })
-    .sort((a, b) => b.noiCount - a.noiCount || (a.nextDeadline ?? 'zz').localeCompare(b.nextDeadline ?? 'zz'));
+    // Overdue buildings first, then most open work, then nearest deadline
+    .sort((a, b) =>
+      Number(b.overdue) - Number(a.overdue) ||
+      (b.totalCount - b.completedCount) - (a.totalCount - a.completedCount) ||
+      (a.nextDeadline ?? 'zz').localeCompare(b.nextDeadline ?? 'zz'));
 
   const upcomingDeadlines = (violations ?? [])
     .filter((v) => v.abatement_deadline)

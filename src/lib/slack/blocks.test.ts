@@ -246,18 +246,28 @@ describe('buildAppHomeView', () => {
     expect(text).toContain('yoke.nexark.ai/dashboard');
   });
 
-  it('groups multiple NOIs per building, with per-unit multiplicity', () => {
+  it('shows per-building progress, unit multiplicity, and overdue flags', () => {
     const view = buildAppHomeView({
       statusCounts: { PARSED: 4 },
       buildings: [
         {
           address: '125 Court St',
-          noiCount: 3,
+          totalCount: 5,
+          completedCount: 3,
           totalFines: 12400,
-          nextDeadline: '2026-07-01',
+          nextDeadline: '2026-05-01',
+          overdue: true,
           unitSummaries: ['Unit 2B × 2', 'Unit 4A'],
         },
-        { address: '88 Pine Ave', noiCount: 1, totalFines: 0, nextDeadline: null, unitSummaries: [] },
+        {
+          address: '88 Pine Ave',
+          totalCount: 1,
+          completedCount: 0,
+          totalFines: 0,
+          nextDeadline: '2026-08-01',
+          overdue: false,
+          unitSummaries: [],
+        },
       ],
       upcomingDeadlines: [],
       activeWorkOrders: [],
@@ -265,11 +275,14 @@ describe('buildAppHomeView', () => {
     });
     const text = JSON.stringify(view.blocks);
     expect(text).toContain('By building');
-    expect(text).toContain('3 active NOIs');
+    expect(text).toContain('3/5 completed');
+    expect(text).toContain('▓▓▓░░'); // 3 of 5 filled
+    expect(text).toContain('OVERDUE — was due 2026-05-01');
     expect(text).toContain('$12,400 in fines');
     expect(text).toContain('Unit 2B × 2');
     expect(text).toContain('88 Pine Ave');
-    expect(text).toContain('1 active NOI'); // singular
+    expect(text).toContain('0/1 completed');
+    expect(text).toContain('next deadline *2026-08-01*'); // future date: no alarm
   });
 
   it('shows an all-clear state when nothing is active', () => {
