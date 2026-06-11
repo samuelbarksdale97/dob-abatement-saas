@@ -229,6 +229,7 @@ describe('buildAppHomeView', () => {
   it('summarizes statuses, deadlines, and work orders', () => {
     const view = buildAppHomeView({
       statusCounts: { PARSED: 2, IN_PROGRESS: 1 },
+      buildings: [],
       upcomingDeadlines: [
         { noticeId: 'N-1', address: '125 Court St', deadline: '2026-07-01', status: 'IN_PROGRESS' },
       ],
@@ -245,9 +246,36 @@ describe('buildAppHomeView', () => {
     expect(text).toContain('yoke.nexark.ai/dashboard');
   });
 
+  it('groups multiple NOIs per building, with per-unit multiplicity', () => {
+    const view = buildAppHomeView({
+      statusCounts: { PARSED: 4 },
+      buildings: [
+        {
+          address: '125 Court St',
+          noiCount: 3,
+          totalFines: 12400,
+          nextDeadline: '2026-07-01',
+          unitSummaries: ['Unit 2B × 2', 'Unit 4A'],
+        },
+        { address: '88 Pine Ave', noiCount: 1, totalFines: 0, nextDeadline: null, unitSummaries: [] },
+      ],
+      upcomingDeadlines: [],
+      activeWorkOrders: [],
+      dashboardUrl: 'https://x',
+    });
+    const text = JSON.stringify(view.blocks);
+    expect(text).toContain('By building');
+    expect(text).toContain('3 active NOIs');
+    expect(text).toContain('$12,400 in fines');
+    expect(text).toContain('Unit 2B × 2');
+    expect(text).toContain('88 Pine Ave');
+    expect(text).toContain('1 active NOI'); // singular
+  });
+
   it('shows an all-clear state when nothing is active', () => {
     const view = buildAppHomeView({
       statusCounts: {},
+      buildings: [],
       upcomingDeadlines: [],
       activeWorkOrders: [],
       dashboardUrl: 'https://x',

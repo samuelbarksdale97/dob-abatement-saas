@@ -614,8 +614,18 @@ export function buildMarkSubmittedModal(violationLabel: string, privateMetadata:
 // App Home snapshot
 // ---------------------------------------------------------------------------
 
+export interface AppHomeBuilding {
+  address: string;
+  noiCount: number;
+  totalFines: number;
+  nextDeadline: string | null;
+  /** e.g. ["Unit 2B × 2", "Unit 4A"] — multiple NOIs per unit made visible */
+  unitSummaries: string[];
+}
+
 export interface AppHomeData {
   statusCounts: Record<string, number>;
+  buildings: AppHomeBuilding[];
   upcomingDeadlines: Array<{
     noticeId: string | null;
     address: string | null;
@@ -630,6 +640,8 @@ export interface AppHomeData {
   }>;
   dashboardUrl: string;
 }
+
+const MAX_HOME_BUILDINGS = 10;
 
 const STATUS_LABELS: Array<{ key: string; label: string }> = [
   { key: 'PARSING', label: '⏳ Parsing' },
@@ -666,6 +678,38 @@ export function buildAppHomeView(data: AppHomeData): View {
       text: statusLines.length > 0 ? statusLines.join('\n') : '_No active violations — all clear._ :tada:',
     },
   });
+
+  if (data.buildings.length > 0) {
+    blocks.push({ type: 'divider' });
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*🏢 By building*' },
+    });
+    const money = (n: number) => `$${n.toLocaleString('en-US')}`;
+    for (const b of data.buildings.slice(0, MAX_HOME_BUILDINGS)) {
+      const headline = [
+        `*${b.address}*`,
+        `${b.noiCount} active NOI${b.noiCount === 1 ? '' : 's'}`,
+        b.totalFines > 0 ? `${money(b.totalFines)} in fines` : null,
+        b.nextDeadline ? `next deadline *${b.nextDeadline}*` : null,
+      ].filter(Boolean).join(' · ');
+      blocks.push({
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: b.unitSummaries.length > 0 ? `${headline}\n_${b.unitSummaries.join(' · ')}_` : headline,
+        },
+      });
+    }
+    if (data.buildings.length > MAX_HOME_BUILDINGS) {
+      blocks.push({
+        type: 'context',
+        elements: [
+          { type: 'mrkdwn', text: `…and ${data.buildings.length - MAX_HOME_BUILDINGS} more buildings in the dashboard.` },
+        ],
+      });
+    }
+  }
 
   if (data.upcomingDeadlines.length > 0) {
     blocks.push({ type: 'divider' });
