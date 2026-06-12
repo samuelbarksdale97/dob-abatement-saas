@@ -1,4 +1,9 @@
 import { serve } from 'inngest/next';
+
+// Long-running Inngest steps execute inside this route's invocations — the
+// submission-PDF step (render pages + photo conversion + jsPDF) can run
+// 30-60s. Raise the ceiling; Vercel clamps to the plan max.
+export const maxDuration = 300;
 import { inngest } from '@/inngest/client';
 import { parseNOI } from '@/inngest/functions/parse-noi';
 import { emailSyncCron } from '@/inngest/functions/email-sync';
