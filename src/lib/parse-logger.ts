@@ -91,7 +91,8 @@ export class ParseLogger {
   async stepFail(stepName: string, message: string, data?: Record<string, unknown>) {
     this.error(stepName, `FAILED: ${message}`, data);
     this.upsertStep(stepName, 'failed', message);
-    await this.flush('failed');
+    // Only the web error handler or final durable retry may fail the entire job.
+    await this.flush();
   }
 
   // Timed execution wrapper — runs a function, logs duration and errors
@@ -105,13 +106,7 @@ export class ParseLogger {
       return result;
     } catch (err) {
       const duration = Date.now() - start;
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      const errorStack = err instanceof Error ? err.stack : undefined;
-      this.error(step, `Error in ${label} after ${duration}ms: ${errorMessage}`, {
-        duration_ms: duration,
-        error_message: errorMessage,
-        error_stack: errorStack?.split('\n').slice(0, 5).join('\n'),
-      });
+      this.error(step, 'Error in ' + label, { duration_ms: duration });
       throw err;
     }
   }
@@ -184,17 +179,8 @@ export class ParseLogger {
     } as ParseMetadata & { logs: LogEntry[] };
 
     const update: Record<string, unknown> = { parse_metadata: metadata };
-    if (parseStatus) {
-      update.parse_status = parseStatus;
-    } else {
-      // Derive parse_status from ALL steps (merged across invocations)
-      const hasFailed = mergedSteps.some(s => s.status === 'failed');
-      const allComplete = mergedSteps.length > 0 && mergedSteps.every(s => s.status === 'completed');
-      const hasRunning = mergedSteps.some(s => s.status === 'running');
-      if (hasFailed) update.parse_status = 'failed';
-      else if (allComplete) update.parse_status = 'completed';
-      else if (hasRunning) update.parse_status = 'processing';
-    }
+    // Log progress, but only the verified publish step may mark a notice complete.
+    if (parseStatus) update.parse_status = parseStatus;
 
     const { error: writeError } = await supabase
       .from('violations')

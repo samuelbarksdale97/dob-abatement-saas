@@ -61,4 +61,11 @@ describe('POST /api/violations/[id]/merge', () => {
     const res = await POST(makeRequest({ source_violation_id: 'src-1' }), { params });
     expect(res.status).toBe(404);
   });
+
+  it('refuses destructive code-only merges even if a source repair shares a citation', async () => {
+    mockAuthGetUser.mockResolvedValue({data:{user:{id:'owner'}}});
+    mockFrom.mockReturnValue(chainMock({data:{org_id:'org',notice_id:'ONE'},error:null}));
+    const res = await POST(makeRequest({source_violation_id:'src-1'}), {params});
+    expect(res.status).toBe(409);
+  });
 });

@@ -70,6 +70,13 @@ describe('ParseProgress — Duplicate Detection UI', () => {
     expect(screen.getByRole('button', { name: /Overwrite/i })).toBeInTheDocument();
   });
 
+  it('offers the original instead of a destructive replacement when replacement is locked', async () => {
+    setupMockQuery('duplicate_pending', { ...baseDuplicateMetadata, replacement_locked: true });
+    render(<ParseProgress violationId="incoming" onComplete={onComplete} />);
+    expect(await screen.findByRole('link', { name: /open existing/i })).toHaveAttribute('href','/dashboard/existing-v-123');
+    expect(screen.queryByRole('button',{name:/overwrite/i})).toBeNull();
+  });
+
   it('shows duplicate prompt without notice_id when not available', async () => {
     const metadataWithoutNoticeId = {
       ...baseDuplicateMetadata,

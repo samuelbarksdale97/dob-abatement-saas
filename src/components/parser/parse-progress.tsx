@@ -203,7 +203,7 @@ export function ParseProgress({ violationId, onComplete, onReset }: ParseProgres
             </h3>
             <p className="text-sm font-medium text-slate-600 max-w-md mx-auto">
               This Notice of Infraction{existingNoticeId ? ` (${existingNoticeId})` : ''} has already been uploaded and processed.
-              Would you like to overwrite the existing data with this new upload?
+              {metadata?.replacement_locked ? ' The existing case is protected. Cancel this upload or open the original.' : ' Only unassigned notices with no repair work or submissions can be replaced.'}
             </p>
           </div>
           <div className="flex gap-3 w-full max-w-sm">
@@ -215,7 +215,11 @@ export function ParseProgress({ violationId, onComplete, onReset }: ParseProgres
             >
               Cancel
             </Button>
-            <Button
+            {metadata?.replacement_locked ? (
+              <Button asChild className="flex-1 h-12">
+                <a href={'/dashboard/' + metadata?.duplicate_violation_id}>Open existing case</a>
+              </Button>
+            ) : <Button
               className="flex-1 h-12 font-bold bg-amber-600 hover:bg-amber-700"
               onClick={() => handleDuplicateDecision('overwrite')}
               disabled={duplicateResolving}
@@ -226,10 +230,10 @@ export function ParseProgress({ violationId, onComplete, onReset }: ParseProgres
                 <RefreshCw className="h-4 w-4 mr-2" />
               )}
               Overwrite
-            </Button>
+            </Button>}
           </div>
           <p className="text-xs text-slate-400 max-w-sm">
-            Overwriting will permanently delete the existing violation data and replace it with this upload.
+            Your original PDF and its repair history are preserved.
           </p>
         </div>
       </div>

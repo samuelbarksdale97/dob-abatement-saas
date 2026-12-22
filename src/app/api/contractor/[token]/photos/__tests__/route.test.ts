@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { POST } from '../route';
 import { NextRequest } from 'next/server';
@@ -290,5 +291,25 @@ describe('POST /api/contractor/[token]/photos', () => {
     const response = await POST(request, { params: Promise.resolve({ token: 'abc-123' }) });
 
     expect(response.status).toBe(400);
+  });
+
+  it('rejects an inspector photo outside the selected repair before touching storage', async () => {
+    mockValidateToken.mockResolvedValue({ valid: true, data: { work_order_id: 'wo-123', org_id: 'org-123' } });
+    mockFrom.mockReturnValueOnce(chainMock({ data: { violation_id: 'v-123' }, error: null }));
+    mockFrom.mockReturnValueOnce(chainMock({ data: mockViolationItem(), error: null }));
+    const inspector = chainMock({ data: null, error: null });
+    mockFrom.mockReturnValueOnce(inspector);
+    const body = new FormData();
+    body.append('file', new File(['test'], 'test.jpg', { type: 'image/jpeg' }));
+    body.append('violation_item_id', 'item-123');
+    body.append('photo_type', 'AFTER');
+    body.append('inspector_photo_id', 'wrong-page');
+    const req = new NextRequest('http://localhost/api/contractor/test/photos', { method: 'POST', body });
+    const response = await POST(req, { params: Promise.resolve({ token: 'test' }) });
+    expect(response.status).toBe(400);
+    expect(inspector.eq).toHaveBeenCalledWith('violation_item_id', 'item-123');
+    expect(inspector.eq).toHaveBeenCalledWith('violation_id', 'v-123');
+    expect(inspector.eq).toHaveBeenCalledWith('photo_type', 'INSPECTOR');
+    expect(mockStorageUpload).not.toHaveBeenCalled();
   });
 });

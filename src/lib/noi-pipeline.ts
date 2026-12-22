@@ -1,5 +1,7 @@
 import { createAdminClient } from '@/lib/supabase/server';
 import { parseNOIPdf, analyzePdfPages } from '@/lib/ai/gemini';
+import { inspectNOI } from '@/lib/pdf/noi-inventory';
+import { deadlineDate, planEvidence, reconcilePages, verifiedPeriods } from '@/lib/noi-evidence';
 import { ParseLogger } from '@/lib/parse-logger';
 import { normalizeAddress, findMatchingProperty } from '@/lib/address-normalization';
 import type { NOIParseResult, ParseCosts } from '@/lib/ai/schemas';
@@ -27,28 +29,32 @@ export async function runWebParse(job: ParseJob, resume?: ResumeParse) {
     return await runNOIPipeline(job, { run: (_, task) => task() }, resume);
   } catch (error) {
     console.error('NOI web parse failed', job.violationId, error instanceof Error ? error.name : 'database error');
-    const db = createAdminClient();
-    const { data } = await db.from('violations')
-      .select('parse_metadata')
-      .eq('org_id', job.orgId)
-      .eq('id', job.violationId)
-      .maybeSingle();
-    const metadata = data?.parse_metadata;
-    const steps = metadata?.steps?.map((step: { status: string }) => step.status !== 'running' ? step : {
-      ...step,
-      status: 'failed',
-      completed_at: new Date().toISOString(),
-      message: 'This step could not finish. Your PDF is saved.',
-    });
-    const { error: writeError } = await db.from('violations')
-      .update({ parse_status: 'failed', ...(steps && { parse_metadata: { ...metadata, steps } }) })
-      .eq('org_id', job.orgId)
-      .eq('id', job.violationId)
-      .eq('pdf_storage_path', job.pdfStoragePath)
-      .in('parse_status', ['pending', 'processing']);
-    if (writeError) throw writeError;
+    await markParseFailed(job);
     return { success: false, violationId: job.violationId };
   }
+}
+
+export async function markParseFailed(job: ParseJob) {
+  const db = createAdminClient();
+  const { data } = await db.from('violations')
+    .select('parse_metadata')
+    .eq('org_id', job.orgId)
+    .eq('id', job.violationId)
+    .maybeSingle();
+  const metadata = data?.parse_metadata;
+  const steps = metadata?.steps?.map((step: { status: string }) => step.status !== 'running' ? step : {
+    ...step,
+    status: 'failed',
+    completed_at: new Date().toISOString(),
+    message: 'This step could not finish. Your PDF is saved.',
+  });
+  const { error: writeError } = await db.from('violations')
+    .update({ parse_status: 'failed', notice_id: null, ...(steps && { parse_metadata: { ...metadata, steps } }) })
+    .eq('org_id', job.orgId)
+    .eq('id', job.violationId)
+    .eq('pdf_storage_path', job.pdfStoragePath)
+    .in('parse_status', ['pending', 'processing']);
+  if (writeError) throw writeError;
 }
 
 export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: ResumeParse) {
@@ -74,27 +80,24 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
   if (!claimed) return { success: false, violationId, skipped: true };
   log.info('init', resume ? 'Resuming confirmed replacement' : 'Parse pipeline started', { violationId });
 
+  // Reuse the same bytes across stages within one worker. Durable steps
+  // may run on different workers: never serialize PDF bytes as step output.
+  let cached: Buffer | undefined;
+  const readPdf = async () => {
+    if (!cached) {
+      const { data, error } = await supabase.storage.from('noi-pdfs').download(pdfStoragePath);
+      if (error || !data) throw new Error('Cannot read original notice');
+      cached = Buffer.from(await data.arrayBuffer());
+    }
+    return cached;
+  };
+
   // STEP 1: AI Parse — Download PDF, send to Gemini, get structured data
   // ================================================================
-  const aiResult = resume?.parsed ?? await step.run('ai-parse', async () => {
+  const extracted = resume?.parsed ?? await step.run('ai-parse', async () => {
     await log.stepStart('ai_parse', 'Downloading PDF and sending to Gemini for structured extraction');
 
-    // Task: Download PDF from storage
-    const downloadResult = await log.timed(
-      'ai_parse', 'Download PDF from Supabase Storage',
-      async () => supabase.storage.from('noi-pdfs').download(pdfStoragePath),
-    );
-    const { data: pdfData, error: downloadError } = downloadResult;
-
-    if (downloadError || !pdfData) {
-      await log.stepFail('ai_parse', `PDF download failed: ${downloadError?.message || 'No data returned'}`, {
-        storage_path: pdfStoragePath,
-        error_code: downloadError?.name,
-      });
-      throw new Error(`Failed to download PDF: ${downloadError?.message}`);
-    }
-
-    const buffer = Buffer.from(await pdfData.arrayBuffer());
+    const buffer = await log.timed('ai_parse', 'Download PDF from storage', readPdf);
     log.info('ai_parse', 'PDF downloaded', { pdf_size_bytes: buffer.length });
 
     // Do: Send to Gemini
@@ -140,9 +143,27 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
     return geminiResult.parsed;
   });
 
+  // Validate against physical pages even when resuming an older duplicate prompt.
+  const { inventory, periods } = await step.run('verify-source', async () => {
+    try {
+      const inventory = await inspectNOI(await readPdf());
+      return { inventory, periods: verifiedPeriods(extracted.work_orders, inventory.rows) };
+    } catch (err) {
+      await log.stepFail('ai_parse', 'Could not verify every item against the original PDF. Your upload is saved for review.');
+      throw err;
+    }
+  });
+  const aiResult = {
+    ...extracted,
+    notice_level_data: { ...extracted.notice_level_data, notice_id: extracted.notice_level_data.notice_id.trim().toUpperCase() },
+    work_orders: extracted.work_orders.map((order, i) => ({ ...order, abatement_deadline: periods[i] })),
+  };
+
   // A web request must finish while the user decides. Store the extraction with
   // the prompt so the next authenticated request can resume without Inngest.
+  const atomicPublish = process.env.NOI_ATOMIC_PUBLISH === 'true';
   let replaceId = resume?.originalId;
+  if (replaceId && !atomicPublish) throw new Error('Replacement requires atomic publishing');
   if (!resume) {
     const existingId = await step.run('check-duplicate', async () => {
       const noticeId = aiResult.notice_level_data.notice_id;
@@ -152,6 +173,7 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
         .select('id')
         .eq('org_id', orgId)
         .eq('notice_id', noticeId)
+        .or('parse_status.is.null,parse_status.not.in.(failed,duplicate)')
         .neq('id', violationId)
         .limit(1)
         .maybeSingle();
@@ -162,6 +184,7 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
     if (existingId) {
       await step.run('pause-duplicate', async () => {
         log.setExtra('duplicate_detected', true);
+        log.setExtra('replacement_locked', !atomicPublish);
         log.setExtra('duplicate_violation_id', existingId);
         log.setExtra('existing_notice_id', aiResult.notice_level_data.notice_id);
         if (!step.waitForDecision) {
@@ -174,7 +197,7 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
       });
       if (!step.waitForDecision) return { success: false, violationId, isDuplicate: true };
 
-      if (!await step.waitForDecision()) {
+      if (!await step.waitForDecision() || !atomicPublish) {
         await step.run('halt-duplicate', async () => {
           const { error } = await supabase.from('violations')
             .update({ status: 'CLOSED', parse_status: 'duplicate' })
@@ -183,6 +206,12 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
         });
         return { success: false, violationId, isDuplicate: true };
       }
+      await step.run('resume-duplicate', async () => {
+        const { error } = await supabase.from('violations')
+          .update({ parse_status: 'processing' }).eq('id', violationId).eq('org_id', orgId)
+          .eq('parse_status', 'duplicate_pending').select('id').single();
+        if (error) throw error;
+      });
       replaceId = existingId;
     }
   }
@@ -222,21 +251,14 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
     };
 
     const serviceDate = parseDate(notice_level_data.date_of_service);
-    let deadlineDate: string | null = null;
-    if (serviceDate && work_orders.length > 0) {
-      const shortestDeadline = Math.min(
-        ...work_orders.map(wo => parseInt(wo.abatement_deadline) || 60),
-      );
-      const deadline = new Date(serviceDate);
-      deadline.setDate(deadline.getDate() + shortestDeadline);
-      deadlineDate = deadline.toISOString().split('T')[0];
-    }
+    const dueDate = deadlineDate(serviceDate, periods);
+    log.setExtra('deadline_review', !dueDate);
 
     log.info('insert_records', 'Parsed notice-level fields', {
       notice_id: notice_level_data.notice_id,
       respondent: notice_level_data.respondent,
       service_date: serviceDate,
-      deadline_date: deadlineDate,
+      deadline_date: dueDate,
       total_fines: parseFine(notice_level_data.total_fines),
     });
 
@@ -246,12 +268,12 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
       async () => supabase
         .from('violations')
         .update({
-          notice_id: notice_level_data.notice_id,
+          notice_id: null,
           respondent: notice_level_data.respondent,
           infraction_address: notice_level_data.infraction_address,
           date_of_service: serviceDate,
           total_fines: parseFine(notice_level_data.total_fines),
-          abatement_deadline: deadlineDate,
+          abatement_deadline: dueDate,
           priority: Math.min(...work_orders.map(wo => wo.priority), 3),
           raw_ai_output: aiResult,
         })
@@ -268,10 +290,9 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
     }
 
     // Delete any existing items from a previous run (idempotent on retry)
-    await supabase
-      .from('violation_items')
-      .delete()
-      .eq('violation_id', violationId);
+    const { error: clearError } = await supabase.from('violation_items').delete()
+      .eq('org_id', orgId).eq('violation_id', violationId);
+    if (clearError) throw clearError;
 
     // Task: Insert violation items
     const items = work_orders.map(wo => ({
@@ -462,17 +483,7 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
   const pageAnalysis = await step.run('analyze-pages', async () => {
     await log.stepStart('analyze_pages', 'Sending PDF to Gemini for page-level analysis');
 
-    const redownloadResult = await log.timed(
-      'analyze_pages', 'Re-download PDF for page analysis',
-      async () => supabase.storage.from('noi-pdfs').download(pdfStoragePath),
-    );
-
-    if (!redownloadResult.data) {
-      await log.stepFail('analyze_pages', 'Failed to re-download PDF for page analysis');
-      throw new Error('Failed to download PDF for page analysis');
-    }
-
-    const buffer = Buffer.from(await redownloadResult.data.arrayBuffer());
+    const buffer = await readPdf();
 
     const geminiResult = await log.timed(
       'analyze_pages', 'Gemini page-level analysis',
@@ -515,7 +526,7 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
       },
     );
 
-    return geminiResult.analysis;
+    return { pages: reconcilePages(geminiResult.analysis.pages, inventory) };
   });
 
   // ================================================================
@@ -524,135 +535,59 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
   await step.run('match-photos', async () => {
     await log.stepStart('match_photos', 'Matching evidence photos to violation items by code');
 
-    const { data: items } = await supabase
+    const { data: items, error: itemError } = await supabase
       .from('violation_items')
       .select('id, violation_code, specific_location, task_description')
+      .eq('org_id', orgId)
       .eq('violation_id', violationId);
 
-    if (!items || items.length === 0) {
-      await log.stepComplete('match_photos', 'No violation items to match photos to', {
-        passed: true,
-        checks: [{ name: 'items available', passed: false, detail: 'Skipped — no items in DB' }],
-      });
-      return;
+    if (itemError || !items || items.length !== aiResult.work_orders.length) {
+      throw new Error('Cannot verify all saved repair items');
     }
+    const plan = planEvidence(pageAnalysis.pages, items, inventory.pageCount);
+    const unmatched = plan.filter(p => !p.itemId).length;
+    const { error: clearError } = await supabase.from('photos').delete()
+      .eq('org_id', orgId).eq('violation_id', violationId).eq('photo_type', 'INSPECTOR');
+    if (clearError) throw clearError;
 
-    // Delete any existing photos from a previous run (idempotent on retry)
-    await supabase
-      .from('photos')
-      .delete()
-      .eq('violation_id', violationId)
-      .eq('photo_type', 'INSPECTOR');
-
-    log.info('match_photos', `Found ${items.length} items to match against`, {
-      item_codes: items.map(i => i.violation_code),
-    });
-
-    let matchedCount = 0;
-    let unmatchedCount = 0;
-    const matchLog: Array<{ page: number; code: string; matched_item_id: string | null }> = [];
-
-    const normalizeCode = (code: string) => code.replace(/\s+/g, ' ').trim().toLowerCase();
-
-    // Tokenize a string into lowercase words for similarity comparison
-    const tokenize = (text: string) =>
-      text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 2);
-
-    // Compute word-overlap similarity between two texts (Jaccard-like)
-    const textSimilarity = (a: string, b: string): number => {
-      const wordsA = new Set(tokenize(a));
-      const wordsB = new Set(tokenize(b));
-      if (wordsA.size === 0 || wordsB.size === 0) return 0;
-      let intersection = 0;
-      for (const w of wordsA) if (wordsB.has(w)) intersection++;
-      return intersection / Math.max(wordsA.size, wordsB.size);
-    };
-
-    for (const page of pageAnalysis.pages) {
-      if (!page.is_evidence_photo || !page.violation_code) continue;
-
-      const normalizedPageCode = normalizeCode(page.violation_code);
-
-      // Find ALL items matching this code
-      const matchingItems = items.filter(item =>
-        item.violation_code && normalizeCode(item.violation_code) === normalizedPageCode,
-      );
-
-      let matchedItem: typeof items[0] | null = null;
-      if (matchingItems.length === 1) {
-        matchedItem = matchingItems[0];
-      } else if (matchingItems.length > 1 && page.description) {
-        // Content-based matching: compare photo description against
-        // each item's task_description + specific_location
-        let bestScore = -1;
-        for (const item of matchingItems) {
-          const itemText = [item.task_description || '', item.specific_location || ''].join(' ');
-          const score = textSimilarity(page.description, itemText);
-          if (score > bestScore) {
-            bestScore = score;
-            matchedItem = item;
-          }
-        }
-      } else if (matchingItems.length > 1) {
-        // No description available, fall back to first match
-        matchedItem = matchingItems[0];
-      }
-
-      matchLog.push({
-        page: page.page_number,
-        code: page.violation_code,
-        matched_item_id: matchedItem?.id || null,
-      });
-
-      if (!matchedItem) {
-        log.warn('match_photos', `No item match for page ${page.page_number} code "${page.violation_code}"`, {
-          available_codes: items.map(i => i.violation_code),
-        });
-        unmatchedCount++;
-      }
-
-      const { error: photoError } = await supabase.from('photos').insert({
+    if (plan.length) {
+      // One batch: a failed insert cannot silently drop a page from the case.
+      const { error } = await supabase.from('photos').insert(plan.map(page => ({
         org_id: orgId,
         violation_id: violationId,
-        violation_item_id: matchedItem?.id || null,
+        violation_item_id: page.itemId,
         photo_type: 'INSPECTOR',
         storage_path: pdfStoragePath,
-        file_name: `page_${page.page_number}.pdf`,
+        file_name: 'page_' + page.page_number + '.pdf',
         page_number: page.page_number,
         matched_violation_code: page.violation_code,
-        status: 'APPROVED',
-        metadata: { description: page.description },
-      });
-
-      if (photoError) {
-        log.error('match_photos', `Failed to insert photo for page ${page.page_number}: ${photoError.message}`);
-      } else {
-        matchedCount++;
-      }
+        status: page.itemId ? 'APPROVED' : 'PENDING_REVIEW',
+        metadata: {
+          description: page.description, caption: page.caption, location: page.location,
+          match_reason: page.reason, evidence_version: 2,
+        },
+      })));
+      if (error) throw new Error('Could not save inspector evidence');
     }
-
-    await log.stepComplete(
-      'match_photos',
-      `Inserted ${matchedCount} evidence photos (${unmatchedCount} unmatched codes)`,
-      {
-        passed: true, // Photo matching is best-effort
-        checks: [
-          { name: 'photos inserted', passed: matchedCount > 0, detail: `${matchedCount} photos` },
-          { name: 'all codes matched', passed: unmatchedCount === 0, detail: unmatchedCount > 0 ? `${unmatchedCount} unmatched` : 'all matched' },
-        ],
-      },
-      {
-        photos_matched: matchedCount,
-        photos_unmatched: unmatchedCount,
-        match_details: matchLog,
-      },
-    );
+    await log.stepComplete('match_photos', 'Saved ' + plan.length + ' photos; ' + unmatched + ' need review', {
+      passed: true,
+      checks: [{ name: 'every page assigned', passed: !unmatched }],
+    }, {
+      evidence_version: 2,
+      total_pages: inventory.pageCount,
+      evidence_pages: plan.map(page => page.page_number),
+      photos_matched: plan.length - unmatched,
+      photos_unmatched: unmatched,
+      match_details: plan.map(p => ({
+        page: p.page_number, code: p.violation_code, matched_item_id: p.itemId, reason: p.reason,
+      })),
+    });
   });
 
-  // ================================================================
+  // ============================================================
   // STEP 6: Mark Complete — Final verification
   // ================================================================
-  await step.run('mark-complete', async () => {
+  const published = await step.run('mark-complete', async () => {
     await log.stepStart('complete', 'Finalizing parse');
 
     // Final verification: check everything is populated
@@ -661,10 +596,16 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
       .select('*', { count: 'exact', head: true })
       .eq('violation_id', violationId);
 
-    const { count: photoCount } = await supabase
-      .from('photos')
-      .select('*', { count: 'exact', head: true })
-      .eq('violation_id', violationId);
+    const { data: saved, error: savedError } = await supabase.from('photos')
+      .select('page_number, violation_item_id').eq('org_id', orgId)
+      .eq('violation_id', violationId).eq('photo_type', 'INSPECTOR');
+    const pages = pageAnalysis.pages.filter(p => p.is_evidence_photo);
+    if (savedError || !saved || saved.length !== pages.length ||
+        pages.some(p => !saved.some(s => s.page_number === p.page_number)) ||
+        itemCount !== aiResult.work_orders.length) {
+      throw new Error('Saved records do not match the source inventory');
+    }
+    const photoCount = saved.length;
 
     // Read accumulated costs from parse_metadata (written by previous steps)
     const { data: violationRow } = await supabase
@@ -682,37 +623,54 @@ export async function runNOIPipeline(job: ParseJob, step: ParseSteps, resume?: R
       total_cost_usd: totalCost,
     });
 
-    // Preserve the original and its dependents if processing fails. The DB
-    // cascades from the parent only on an explicitly confirmed, same-org match.
-    if (!itemCount) throw new Error('Missing violation items');
-    if (replaceId) {
-      const { data: replaced, error } = await supabase.from('violations').delete()
-        .eq('org_id', orgId)
-        .eq('notice_id', aiResult.notice_level_data.notice_id)
-        .eq('id', replaceId)
-        .neq('id', violationId)
-        .select('id')
-        .single();
-      if (error || !replaced) throw new Error('Original could not be replaced');
+    const notice = aiResult.notice_level_data.notice_id;
+    if (!notice || !itemCount) throw new Error('Missing notice or repair items');
+    let outcome: string;
+    if (atomicPublish) {
+      const result = await supabase.rpc('finish_noi_import', {
+        tenant: orgId, incoming: violationId, notice, original: replaceId ?? null,
+        expected_items: itemCount, evidence_pages: pages.map(p => p.page_number),
+      });
+      if (result.error) throw new Error('Could not publish verified notice');
+      outcome = result.data;
+    } else {
+      // Until migration 014 is enabled, never replace. Claim only after every
+      // page is saved; re-read other claims in database timestamp order.
+      const { data: claim, error } = await supabase.from('violations')
+        .update({ notice_id: notice }).eq('id', violationId).eq('org_id', orgId)
+        .eq('parse_status', 'processing').select('id, updated_at').single();
+      if (error || !claim) throw new Error('Could not reserve notice');
+      const { data: others, error: readError } = await supabase.from('violations')
+        .select('id, parse_status, updated_at').eq('org_id', orgId).eq('notice_id', notice)
+        .neq('id',violationId);
+      if (readError || !others) throw new Error('Could not check existing notices');
+      outcome = others.some(row => row.parse_status !== 'failed' && row.parse_status !== 'duplicate' &&
+        (row.parse_status !== 'processing' || row.updated_at < claim.updated_at ||
+        (row.updated_at === claim.updated_at && row.id < claim.id))) ? 'duplicate' : 'completed';
+      if (outcome === 'completed') {
+        const { data, error: writeError } = await supabase.from('violations')
+          .update({ status: 'PARSED', parse_status: 'completed' }).eq('org_id', orgId)
+          .eq('id', violationId).eq('parse_status', 'processing').select('id').single();
+        if (writeError || !data) throw new Error('Could not publish notice');
+      }
     }
-    const { error: finalError } = await supabase
-      .from('violations')
-      .update({ status: 'PARSED' })
-      .eq('id', violationId);
-    if (finalError) throw finalError;
-
-    // stepComplete will flush parse_metadata and set parse_status = 'completed'
-    // (since all merged steps will be completed)
-    await log.stepComplete('complete', 'Parse pipeline finished successfully', {
-      passed: (itemCount ?? 0) > 0,
+    if (outcome === 'duplicate' || outcome === 'protected') {
+      const { error } = await supabase.from('violations')
+        .update({ status: 'CLOSED', parse_status: 'duplicate', notice_id: null })
+        .eq('id', violationId).eq('org_id', orgId).eq('parse_status', 'processing');
+      if (error) throw error;
+      return false;
+    }
+    if (outcome !== 'completed') throw new Error('Source inventory does not match stored notice');
+    await log.stepComplete('complete', 'Saved notice and verified item and photo counts', {
+      passed: true,
       checks: [
-        { name: 'violation items exist', passed: (itemCount ?? 0) > 0, detail: `${itemCount} items` },
-        { name: 'photos exist', passed: (photoCount ?? 0) > 0, detail: `${photoCount} photos` },
+        { name: 'saved items verified', passed: true, detail: itemCount + ' items' },
+        { name: 'saved pages verified', passed: true, detail: photoCount + ' photos' },
       ],
-    }, {
-      costs: { ...existingCosts, total_usd: totalCost },
-    });
+    }, { costs: { ...existingCosts, total_usd: totalCost } });
+    return true;
   });
 
-  return { success: true, violationId };
+  return published ? { success: true, violationId } : { success: false, violationId, isDuplicate: true };
 }
