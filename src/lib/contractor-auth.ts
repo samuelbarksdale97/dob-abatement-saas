@@ -1,3 +1,4 @@
+import { accessScope, permitsContractorAccess } from '@/lib/contractor-access';
 import { createAdminClient } from '@/lib/supabase/server';
 
 export interface ValidatedToken {
@@ -20,6 +21,7 @@ export interface ValidatedToken {
  * Checks that:
  * - Token exists in database
  * - Token is not expired (expires_at > NOW())
+ * - The work order still belongs to an open, unfiled notice
  * - Token is not revoked (revoked_at IS NULL)
  *
  * On successful validation, updates last_accessed_at timestamp.
@@ -32,13 +34,13 @@ export async function validateContractorToken(token: string): Promise<ValidatedT
 
   const { data, error } = await supabase
     .from('contractor_tokens')
-    .select('*')
+    .select(`*,${accessScope}`)
     .eq('token', token)
     .is('revoked_at', null)
     .gt('expires_at', new Date().toISOString())
     .single();
 
-  if (error || !data) {
+  if (error || !data || !permitsContractorAccess(data)) {
     return {
       valid: false,
       error: 'Invalid or expired token'
@@ -50,6 +52,7 @@ export async function validateContractorToken(token: string): Promise<ValidatedT
     .from('contractor_tokens')
     .update({ last_accessed_at: new Date().toISOString() })
     .eq('id', data.id)
+    .eq('expires_at', data.expires_at)
     .then();
 
   return {

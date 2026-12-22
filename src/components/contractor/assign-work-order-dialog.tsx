@@ -106,14 +106,13 @@ export function AssignWorkOrderDialog({
         throw new Error(data.error || 'Failed to assign contractor');
       }
 
-      // Copy magic link to clipboard
-      if (data.magic_link) {
-        await navigator.clipboard.writeText(data.magic_link);
+      // A browser can deny clipboard access after the assignment has already succeeded.
+      try {
+        if (data.magic_link) await navigator.clipboard.writeText(data.magic_link);
+        toast.success(data.magic_link ? 'Contractor assigned. Link copied.' : 'Contractor assigned.', { duration: 5000 });
+      } catch {
+        toast.success('Contractor assigned. Copy the link from the work order.', { duration: 5000 });
       }
-
-      toast.success(`Contractor assigned. Link: ${data.magic_link}`, {
-        duration: 5000,
-      });
 
       // Reset form and dropdown state
       setSelectedContractorId('');

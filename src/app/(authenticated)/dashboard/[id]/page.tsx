@@ -38,6 +38,7 @@ import {
 } from '@/lib/status-transitions';
 import { toast } from 'sonner';
 import dynamic from 'next/dynamic';
+import { ContractorLink } from '@/components/contractor/contractor-link';
 import { AssignWorkOrderDialog } from '@/components/contractor/assign-work-order-dialog';
 import { SubmissionTab } from '@/components/dashboard/submission-tab';
 
@@ -65,7 +66,6 @@ export default function ViolationDetailPage() {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
   const [workOrder, setWorkOrder] = useState<WorkOrder | null>(null);
-  const [contractorToken, setContractorToken] = useState<string | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [assignDialogOpen, setAssignDialogOpen] = useState(false);
@@ -113,21 +113,7 @@ export default function ViolationDetailPage() {
       setPhotos(photosWithUrls);
     }
     if (auditRes.data) setAuditLog(auditRes.data as AuditLogEntry[]);
-    if (workOrderRes.data) {
-      setWorkOrder(workOrderRes.data as WorkOrder);
-
-      // Fetch contractor token if work order exists
-      const tokenRes = await supabase
-        .from('contractor_tokens')
-        .select('token')
-        .eq('work_order_id', workOrderRes.data.id)
-        .is('revoked_at', null)
-        .maybeSingle();
-
-      if (tokenRes.data) {
-        setContractorToken(tokenRes.data.token);
-      }
-    }
+    setWorkOrder((workOrderRes.data as WorkOrder | null) ?? null);
     setLoading(false);
   }, [id]);
 
@@ -169,28 +155,14 @@ export default function ViolationDetailPage() {
   }, [id, fetchData]);
 
   const handleAssignSuccess = async () => {
-    // Refetch work order, violation, and contractor token
+    // Refetch work order and violation
     const supabase = createClient();
     const [workOrderRes, violationRes] = await Promise.all([
       supabase.from('work_orders').select('*').eq('violation_id', id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
       supabase.from('violations').select('*').eq('id', id).single(),
     ]);
 
-    if (workOrderRes.data) {
-      setWorkOrder(workOrderRes.data as WorkOrder);
-
-      // Fetch contractor token
-      const tokenRes = await supabase
-        .from('contractor_tokens')
-        .select('token')
-        .eq('work_order_id', workOrderRes.data.id)
-        .is('revoked_at', null)
-        .maybeSingle();
-
-      if (tokenRes.data) {
-        setContractorToken(tokenRes.data.token);
-      }
-    }
+    setWorkOrder((workOrderRes.data as WorkOrder | null) ?? null);
 
     if (violationRes.data) setViolation(violationRes.data as Violation);
   };
@@ -448,28 +420,10 @@ export default function ViolationDetailPage() {
                     <p className="text-sm text-slate-600 leading-relaxed italic bg-amber-50/50 border border-amber-100/50 p-4 rounded-xl">"{workOrder.notes}"</p>
                   </div>
                 )}
-                {contractorToken && (
-                  <div className="flex flex-col gap-2 w-full">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Contractor Access Portal Link</p>
-                    <div className="flex items-center gap-2 max-w-full">
-                      <code className="flex-1 rounded-xl bg-slate-100 border border-slate-200 px-4 py-2.5 text-xs text-slate-600 break-all truncate">
-                        {typeof window !== 'undefined' ? window.location.origin : ''}/contractor/{contractorToken.slice(0, 8)}...
-                      </code>
-                      <Button
-                        size="sm"
-                        className="rounded-xl shrink-0 h-[38px]"
-                        onClick={() => {
-                          const base = process.env.NEXT_PUBLIC_APP_URL || (typeof window !== 'undefined' ? window.location.origin : 'https://yoke.nexark.ai');
-                          const link = `${base}/contractor/${contractorToken}`;
-                          navigator.clipboard.writeText(link);
-                          toast.success('Link copied to clipboard');
-                        }}
-                      >
-                        Copy
-                      </Button>
-                    </div>
-                  </div>
-                )}
+                <ContractorLink
+                  key={`${workOrder.id}:${workOrder.status}:${violation.status}`}
+                  workOrderId={workOrder.id}
+                />
               </div>
             </CardContent>
           </Card>
@@ -757,7 +711,7 @@ export default function ViolationDetailPage() {
                       <p className="text-gray-700">
                         {entry.action === 'STATUS_CHANGE'
                           ? `Status changed from ${(entry.old_values as Record<string, string>)?.status || '?'} to ${(entry.new_values as Record<string, string>)?.status || '?'}`
-                          : entry.action}
+                          : entry.action === 'CONTRACTOR_LINK_RENEWED' ? 'Contractor photo link renewed' : entry.action}
                       </p>
                       <p className="text-xs text-gray-400">
                         {new Date(entry.created_at).toLocaleString()}
