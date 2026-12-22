@@ -21,6 +21,11 @@ export default function ParsePage() {
     setState('results');
   }, []);
 
+  const resetUpload = () => {
+    setState('upload');
+    setViolationId(null);
+  };
+
   return (
     <div>
       <Nav title="Parse NOI PDF" />
@@ -40,13 +45,14 @@ export default function ParsePage() {
           <ParseProgress
             violationId={violationId}
             onComplete={handleParseComplete}
+            onReset={resetUpload}
           />
         )}
 
         {state === 'results' && violationId && (
           <ParsedResults
             violationId={violationId}
-            onParseAnother={() => { setState('upload'); setViolationId(null); }}
+            onParseAnother={resetUpload}
           />
         )}
       </div>

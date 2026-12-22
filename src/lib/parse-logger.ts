@@ -75,9 +75,10 @@ export class ParseLogger {
         this.info(stepName, `Verification passed: ${verification.checks.map(c => c.name).join(', ')}`);
       }
       if (!verification.passed) {
-        return this.stepFail(stepName, `Verification failed: ${failed.map(f => `${f.name}: ${f.detail}`).join('; ')}`, {
+        await this.stepFail(stepName, `Verification failed: ${failed.map(f => `${f.name}: ${f.detail}`).join('; ')}`, {
           verification,
         });
+        throw new Error(`Verification failed: ${stepName}`);
       }
     }
 
@@ -148,11 +149,12 @@ export class ParseLogger {
     const supabase = createAdminClient();
 
     // Read existing metadata to merge with
-    const { data: existing } = await supabase
+    const { data: existing, error: readError } = await supabase
       .from('violations')
       .select('parse_metadata')
       .eq('id', this.violationId)
       .single();
+    if (readError || !existing) throw new Error('Failed to read parse progress');
 
     const existingMeta = (existing?.parse_metadata as Record<string, unknown>) || {};
     const existingSteps: ParseStepStatus[] = (existingMeta.steps as ParseStepStatus[]) || [];
@@ -178,6 +180,7 @@ export class ParseLogger {
       steps: mergedSteps,
       logs: mergedLogs,
       ...this.extras,
+      ...(this.extras.costs ? { costs: { ...(existingMeta.costs || {}), ...this.extras.costs } } : {}),
     } as ParseMetadata & { logs: LogEntry[] };
 
     const update: Record<string, unknown> = { parse_metadata: metadata };
@@ -193,9 +196,10 @@ export class ParseLogger {
       else if (hasRunning) update.parse_status = 'processing';
     }
 
-    await supabase
+    const { error: writeError } = await supabase
       .from('violations')
       .update(update)
       .eq('id', this.violationId);
+    if (writeError) throw new Error('Failed to save parse progress');
   }
 }

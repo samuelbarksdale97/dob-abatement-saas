@@ -110,7 +110,7 @@ export async function parseNOIPdf(pdfBuffer: Buffer): Promise<ParseNOIResponse> 
         { text: EXTRACTION_PROMPT },
       ],
     }],
-    config: { responseMimeType: 'application/json' },
+    config: { responseMimeType: 'application/json', abortSignal: AbortSignal.timeout(110_000) },
   });
 
   const usage = extractUsage(response);
@@ -307,7 +307,7 @@ export async function analyzePdfPages(pdfBuffer: Buffer): Promise<AnalyzePagesRe
         { text: ANALYSIS_PROMPT },
       ],
     }],
-    config: { responseMimeType: 'application/json' },
+    config: { responseMimeType: 'application/json', abortSignal: AbortSignal.timeout(110_000) },
   });
 
   const usage = extractUsage(response);
