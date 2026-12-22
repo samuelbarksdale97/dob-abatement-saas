@@ -1,5 +1,7 @@
 'use client';
 
+import { EvidenceReview, LinkEvidence, needsPeriodReview } from '@/components/parser/evidence-review';
+
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
@@ -201,18 +203,21 @@ export default function ViolationDetailPage() {
       const existing = photosByItem.get(photo.violation_item_id) || [];
       existing.push(photo);
       photosByItem.set(photo.violation_item_id, existing);
-    } else {
+    } else if (photo.photo_type === 'INSPECTOR') {
       unmatchedPhotos.push(photo);
     }
   }
 
   // Compute contractor repair progress (INSPECTOR photos with matching AFTER photos)
   const inspectorPhotos = photos.filter(p => p.photo_type === 'INSPECTOR');
-  const afterPhotos = photos.filter(p => p.photo_type === 'AFTER');
+  const afterPhotos = photos.filter(p => p.photo_type === 'AFTER' && p.status !== 'REJECTED');
   const afterInspectorIds = new Set(
-    afterPhotos
-      .map(p => (p.metadata as Record<string, unknown>)?.inspector_photo_id as string | undefined)
-      .filter(Boolean),
+    afterPhotos.flatMap(p => {
+      const before = inspectorPhotos.filter(i => i.violation_item_id && i.violation_item_id === p.violation_item_id);
+      const id = p.metadata?.inspector_photo_id;
+      const match = id ? before.find(i => i.id === id) : before.length === 1 ? before[0] : null;
+      return match ? [match.id] : [];
+    }),
   );
   // Track which items have at least one completed photo pair
   const completedItemIds = new Set<string>();
@@ -225,9 +230,9 @@ export default function ViolationDetailPage() {
     const itemInspectors = itemPhotos.filter(p => p.photo_type === 'INSPECTOR');
     const allDone = itemInspectors.length > 0
       ? itemInspectors.every(ip => afterInspectorIds.has(ip.id))
-      : itemPhotos.some(p => p.photo_type === 'AFTER');
+      : itemPhotos.some(p => p.photo_type === 'AFTER' && p.status !== 'REJECTED');
     if (allDone && itemInspectors.length > 0) completedItemIds.add(itemId);
-    else if (allDone && itemPhotos.some(p => p.photo_type === 'AFTER')) completedItemIds.add(itemId);
+    else if (allDone && itemPhotos.some(p => p.photo_type === 'AFTER' && p.status !== 'REJECTED')) completedItemIds.add(itemId);
   }
   const progressPercent = totalInspectorPhotos > 0 ? Math.round((completedInspectorPhotos / totalInspectorPhotos) * 100) : 0;
 
@@ -267,7 +272,27 @@ export default function ViolationDetailPage() {
     );
   }
 
-  const daysLeft = getDaysRemaining(violation.abatement_deadline);
+  const confirmLink = async (photo: Photo, itemId: string) => {
+    const db = createClient();
+    const { data: { user } } = await db.auth.getUser();
+    if (!user || !items.some(i => i.id === itemId && i.violation_id === id && i.org_id === photo.org_id)) {
+      throw new Error('Invalid link');
+    }
+    const { data: active } = await db.from('violations').select('id')
+      .eq('id', id).eq('org_id', photo.org_id).eq('parse_status', 'completed')
+      .in('status', ['PARSED', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_PHOTOS']).single();
+    if (!active) throw new Error('No longer open');
+    const { error } = await db.from('photos').update({
+      violation_item_id: itemId, status: 'APPROVED', approved_by: user.id, approved_at: new Date().toISOString(),
+      metadata: { ...photo.metadata, previous_reason: photo.metadata?.match_reason, match_reason: 'manual' },
+    }).eq('id', photo.id).eq('violation_id', id).eq('org_id', photo.org_id)
+      .eq('photo_type', 'INSPECTOR').eq('updated_at', photo.updated_at)
+      .is('violation_item_id', null).select('id').single();
+    if (error) throw error;
+    await fetchData();
+  };
+
+  const daysLeft = needsPeriodReview(violation, items) ? null : getDaysRemaining(violation.abatement_deadline);
   const urgencyColor = getUrgencyColor(violation.abatement_deadline, violation.status);
   const nextStatuses = getNextStatuses(violation.status);
 
@@ -489,10 +514,11 @@ export default function ViolationDetailPage() {
         </div>
 
         {/* Tabbed content */}
+        <EvidenceReview violation={violation} items={items} photos={photos} pdfUrl={pdfUrl} />
         <Tabs defaultValue="items">
           <TabsList>
             <TabsTrigger value="items">Items ({items.length})</TabsTrigger>
-            <TabsTrigger value="photos">Photos ({photos.length})</TabsTrigger>
+            <TabsTrigger value="photos">Photos ({inspectorPhotos.length})</TabsTrigger>
             <TabsTrigger value="submissions">Submissions</TabsTrigger>
             <TabsTrigger value="activity">Activity</TabsTrigger>
           </TabsList>
@@ -572,7 +598,7 @@ export default function ViolationDetailPage() {
                           <div>
                             <p className="mb-3 flex items-center gap-1.5 text-xs font-medium text-green-700">
                               <Camera className="h-3.5 w-3.5" />
-                              After (Repair Complete) ✓
+                              Repair photos
                             </p>
                             <div className="flex flex-wrap gap-3">
                               {itemPhotos.filter(p => p.photo_type === 'AFTER').map((photo) => {
@@ -654,7 +680,9 @@ export default function ViolationDetailPage() {
             {photos.length > 0 && pdfUrl ? (
               <div className="space-y-6">
                 {/* Matched photos grouped by violation code */}
-                {Array.from(photosByItem.entries()).map(([itemId, itemPhotos]) => {
+                {Array.from(photosByItem.entries()).map(([itemId, allPhotos]) => {
+                  const itemPhotos = allPhotos.filter(p => p.photo_type === 'INSPECTOR');
+                  if (!itemPhotos.length) return null;
                   const item = items.find(i => i.id === itemId);
                   return (
                     <div key={itemId}>
@@ -686,15 +714,21 @@ export default function ViolationDetailPage() {
                     </p>
                     <div className="flex flex-wrap gap-4">
                       {unmatchedPhotos.map((photo) => (
-                        <EvidencePhoto
-                          key={photo.id}
-                          pdfUrl={pdfUrl}
-                          pageNumber={photo.page_number!}
-                          width={280}
-                          description={
-                            (photo.metadata as Record<string, string>)?.description || undefined
-                          }
-                        />
+                        <div key={photo.id}>
+                          <EvidencePhoto
+                            pdfUrl={pdfUrl}
+                            pageNumber={photo.page_number!}
+                            width={280}
+                            description={
+                              (photo.metadata as Record<string, string>)?.description || undefined
+                            }
+                          />
+                          {violation.parse_status === 'completed' &&
+                            ['PARSED', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_PHOTOS'].includes(violation.status) &&
+                            !photos.some(p => p.metadata?.inspector_photo_id === photo.id) && (
+                              <LinkEvidence photo={photo} items={items} onSave={item => confirmLink(photo, item)} />
+                            )}
+                        </div>
                       ))}
                     </div>
                   </div>

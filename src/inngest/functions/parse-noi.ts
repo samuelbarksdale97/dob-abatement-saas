@@ -1,11 +1,14 @@
 import { inngest } from '../client';
-import { runNOIPipeline, type ParseJob } from '@/lib/noi-pipeline';
+import { markParseFailed, runNOIPipeline, type ParseJob } from '@/lib/noi-pipeline';
 
 export const parseNOI = inngest.createFunction(
   {
     id: 'parse-noi-pdf',
     name: 'Parse NOI PDF',
     retries: 2,
+    onFailure: async ({ event }) => {
+      await markParseFailed(event.data.event.data as ParseJob);
+    },
   },
   { event: 'noi/parse.requested' },
   async ({ event, step }) => runNOIPipeline(event.data as ParseJob, {

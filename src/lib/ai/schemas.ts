@@ -13,7 +13,7 @@ export const NOIParseResultSchema = z.object({
     item_number: z.number().describe('The sequential item number from the NOI'),
     violation_code: z.string().describe('The DC housing code reference, e.g. "12-G DCMR § 309.1"'),
     priority: z.number().describe('Priority level: 1=critical/life-safety, 2=high, 3=normal'),
-    abatement_deadline: z.string().describe('Deadline text, e.g. "60 Days" or "30 Days"'),
+    abatement_deadline: z.string().nullish().transform(v => v?.trim() || '').describe('Deadline text, e.g. "60 Days" or "30 Days"'),
     fine: z.string().describe('Fine amount for this item as string with dollar sign, e.g. "$625.00"'),
     violation_description: z.string().describe('Full description of the violation'),
     specific_location: z.string().describe('Where in the unit the violation was found, e.g. "Sleeping Room", "Kitchen"'),
@@ -29,9 +29,11 @@ export type NOIParseResult = z.infer<typeof NOIParseResultSchema>;
 // Schema for Gemini Vision response (violation code per PDF page)
 export const GeminiPageAnalysisSchema = z.object({
   pages: z.array(z.object({
-    page_number: z.number().describe('1-indexed page number from the PDF'),
-    violation_code: z.string().nullable().describe('The violation code shown on this page, or null if not a violation detail page'),
-    description: z.string().describe('Brief description of what this page contains'),
+    page_number: z.number().int().positive().describe('1-indexed page number from the PDF'),
+    violation_code: z.string().nullish().transform(v => v?.trim() || null).describe('The violation code shown on this page, or null if not a violation detail page'),
+    description: z.string().nullish().transform(value => value ?? ''),
+    caption: z.string().nullish(),
+    location: z.string().nullish(),
     is_evidence_photo: z.boolean().describe('Whether this page contains a photo/image as evidence'),
   })),
 });
@@ -74,11 +76,15 @@ export interface ParseMetadata {
   total_pages?: number;
   items_found?: number;
   photos_matched?: number;
+  deadline_review?: boolean;
+  evidence_version?: number;
+  evidence_pages?: number[];
   photos_unmatched?: number;
   gemini_meta?: Record<string, unknown>;
   gemini_page_meta?: Record<string, unknown>;
   costs?: ParseCosts;
   duplicate_detected?: boolean;
+  replacement_locked?: boolean;
   duplicate_violation_id?: string;
   existing_notice_id?: string;
   logs?: Array<{

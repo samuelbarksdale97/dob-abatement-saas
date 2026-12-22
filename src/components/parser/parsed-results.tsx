@@ -1,5 +1,7 @@
 'use client';
 
+import { EvidenceReview } from './evidence-review';
+
 import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -110,13 +112,13 @@ export function ParsedResults({ violationId, onParseAnother }: ParsedResultsProp
 
   return (
     <div className="space-y-6">
-      {/* Notice-level info */}
+      <EvidenceReview violation={violation} items={items} photos={photos} pdfUrl={pdfUrl} />
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
             <CardTitle className="flex items-center gap-2">
               <CheckCircle className="h-5 w-5 text-green-500" />
-              Parsed Successfully
+              Notice imported
             </CardTitle>
             <div className="flex gap-2">
               <Badge variant="outline" className="text-sm">

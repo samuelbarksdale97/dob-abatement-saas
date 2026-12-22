@@ -90,6 +90,7 @@ export async function POST(
       .from('work_orders')
       .select('id, violation_id')
       .eq('id', work_order_id)
+      .eq('org_id', org_id)
       .single();
 
     if (workOrderError || !workOrder) {
@@ -113,6 +114,17 @@ export async function POST(
       );
     }
 
+    // Validate the exact exhibit, not just the repair that will receive the upload.
+    if (inspector_photo_id) {
+      const { data: inspector, error } = await supabase.from('photos').select('id')
+        .eq('id', inspector_photo_id).eq('org_id', org_id)
+        .eq('violation_id', workOrder.violation_id).eq('violation_item_id', violation_item_id)
+        .eq('photo_type', 'INSPECTOR').maybeSingle();
+      if (error || !inspector) {
+        return NextResponse.json({ error: 'Select an inspector photo for this repair.' }, { status: 400 });
+      }
+    }
+
     // 9. Check if photo already exists for this item + type + inspector_photo_id
     let existingQuery = supabase
       .from('photos')
@@ -122,9 +134,14 @@ export async function POST(
 
     if (inspector_photo_id) {
       existingQuery = existingQuery.eq('metadata->>inspector_photo_id', inspector_photo_id);
+    } else {
+      existingQuery = existingQuery.is('metadata->>inspector_photo_id', null);
     }
 
-    const { data: existingPhoto } = await existingQuery.maybeSingle();
+    const { data: existingPhoto, error: existingError } = await existingQuery.maybeSingle();
+    if (existingError) {
+      return NextResponse.json({ error: 'Could not verify the existing photo. Review this repair.' }, { status: 409 });
+    }
 
     // 10. Upload file to storage
     const timestamp = Date.now();

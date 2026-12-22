@@ -48,10 +48,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (!profile || !['OWNER', 'PROJECT_MANAGER', 'ADMIN'].includes(profile.role)) {
+      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
+    }
+    if (action === 'overwrite' && (violation.parse_metadata?.replacement_locked || process.env.NOI_ATOMIC_PUBLISH !== 'true')) {
+      return NextResponse.json({ error: 'The existing notice is protected. Cancel this upload and review the original.' }, { status: 409 });
+    }
+
     if (violation.source === 'parser' && violation.parse_metadata?.web_duplicate) {
-      if (!profile || !['OWNER', 'PROJECT_MANAGER', 'ADMIN'].includes(profile.role)) {
-        return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
-      }
       if (action === 'cancel') {
         const { data: cancelled, error } = await supabase.from('violations')
           .update({ status: 'CLOSED', parse_status: 'duplicate' })

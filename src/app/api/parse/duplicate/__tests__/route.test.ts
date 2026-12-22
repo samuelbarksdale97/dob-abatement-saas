@@ -41,6 +41,7 @@ function makeRequest(body: Record<string, unknown>) {
 describe('POST /api/parse/duplicate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('NOI_ATOMIC_PUBLISH', 'true');
 
     // Default: authenticated user
     mockGetUser.mockResolvedValue({
@@ -56,7 +57,7 @@ describe('POST /api/parse/duplicate', () => {
       callCount++;
       if (callCount === 1) {
         chain.single.mockResolvedValue({
-          data: { org_id: 'org-123' },
+          data: { org_id: 'org-123', role: 'ADMIN' },
           error: null,
         });
       } else {
@@ -94,7 +95,7 @@ describe('POST /api/parse/duplicate', () => {
       const chain = createChain();
       callCount++;
       if (callCount === 1) {
-        chain.single.mockResolvedValue({ data: { org_id: 'org-123' }, error: null });
+        chain.single.mockResolvedValue({ data: { org_id: 'org-123', role: 'ADMIN' }, error: null });
       } else {
         chain.single.mockResolvedValue({ data: null, error: null });
       }
@@ -111,7 +112,7 @@ describe('POST /api/parse/duplicate', () => {
       const chain = createChain();
       callCount++;
       if (callCount === 1) {
-        chain.single.mockResolvedValue({ data: { org_id: 'org-123' }, error: null });
+        chain.single.mockResolvedValue({ data: { org_id: 'org-123', role: 'ADMIN' }, error: null });
       } else {
         chain.single.mockResolvedValue({
           data: { id: 'v-456', org_id: 'org-123', parse_status: 'completed' },
@@ -123,6 +124,13 @@ describe('POST /api/parse/duplicate', () => {
 
     const res = await POST(makeRequest({ violationId: 'v-456', action: 'overwrite' }));
     expect(res.status).toBe(409);
+  });
+
+  it('keeps the source when the atomic database function is not enabled', async () => {
+    vi.stubEnv('NOI_ATOMIC_PUBLISH', 'false');
+    const res = await POST(makeRequest({ violationId: 'v-456', action: 'overwrite' }));
+    expect(res.status).toBe(409);
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('sends overwrite event to Inngest on valid overwrite request', async () => {
@@ -157,7 +165,7 @@ describe('POST /api/parse/duplicate', () => {
       const chain = createChain();
       callCount++;
       if (callCount === 1) {
-        chain.single.mockResolvedValue({ data: { org_id: 'org-123' }, error: null });
+        chain.single.mockResolvedValue({ data: { org_id: 'org-123', role: 'ADMIN' }, error: null });
       } else {
         chain.single.mockResolvedValue({
           data: { id: 'v-456', org_id: 'org-other', parse_status: 'duplicate_pending' },
