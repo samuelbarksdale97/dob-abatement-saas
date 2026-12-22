@@ -1,6 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { inngest } from '@/inngest/client';
+import { runWebParse } from '@/lib/noi-pipeline';
+
+export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
   try {
@@ -14,7 +16,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { pdfStoragePath } = body;
 
-    if (!pdfStoragePath) {
+    if (typeof pdfStoragePath !== 'string' || !/^uploads\/[\w.-]+$/i.test(pdfStoragePath)) {
       return NextResponse.json({ error: 'pdfStoragePath is required' }, { status: 400 });
     }
 
@@ -55,14 +57,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: insertError?.message || 'Failed to create violation' }, { status: 500 });
     }
 
-    // Trigger the Inngest parse function
-    await inngest.send({
-      name: 'noi/parse.requested',
-      data: {
-        violationId: violation.id,
-        pdfStoragePath,
-        orgId: profile.org_id,
-      },
+    // The response starts progress monitoring. A queue receipt does not guarantee execution.
+    after(async () => {
+      await runWebParse({ violationId: violation.id, pdfStoragePath, orgId: profile.org_id });
     });
 
     return NextResponse.json({

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Progress } from '@/components/ui/progress';
 import { Card, CardContent } from '@/components/ui/card';
@@ -17,17 +17,17 @@ import {
   ImageIcon,
   PartyPopper,
   AlertTriangle,
-  DollarSign,
   Copy,
   RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import type { ParseMetadata, ParseStepStatus, ParseStepName } from '@/lib/ai/schemas';
+import type { ParseMetadata, ParseStepName } from '@/lib/ai/schemas';
 
 interface ParseProgressProps {
   violationId: string;
   onComplete: () => void;
+  onReset?: () => void;
 }
 
 const VISIBLE_STEPS: ParseStepName[] = [
@@ -54,110 +54,78 @@ function formatSeconds(totalSecs: number): string {
   return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
 }
 
-export function ParseProgress({ violationId, onComplete }: ParseProgressProps) {
+export function ParseProgress({ violationId, onComplete, onReset }: ParseProgressProps) {
   const [metadata, setMetadata] = useState<ParseMetadata | null>(null);
   const [parseStatus, setParseStatus] = useState<string>('processing');
-  const [startTime] = useState<number>(Date.now());
-  const [elapsed, setElapsed] = useState<number>(0);
-  const completionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [stalled, setStalled] = useState(false);
   const [duplicateResolving, setDuplicateResolving] = useState(false);
 
-  // Stable completion handler with delay so user sees the final state
-  const handleComplete = useCallback(() => {
-    if (completionTimer.current) return; // already scheduled
-    completionTimer.current = setTimeout(onComplete, 1500);
-  }, [onComplete]);
-
-  // Cleanup timeout on unmount
   useEffect(() => {
-    return () => {
-      if (completionTimer.current) clearTimeout(completionTimer.current);
-    };
-  }, []);
+    if (parseStatus !== 'completed') return;
+    const timer = setTimeout(onComplete, 1500);
+    return () => clearTimeout(timer);
+  }, [parseStatus, onComplete]);
 
-  // Elapsed time ticker — runs while pending or processing
+  // Bound both an accepted-but-never-started job and a lost connection.
+  // Never schedule a second parse just because the screen stopped receiving updates.
+  const terminal = ['completed', 'failed', 'duplicate'].includes(parseStatus);
+  const isDuplicatePending = parseStatus === 'duplicate_pending';
   useEffect(() => {
-    if (parseStatus === 'completed' || parseStatus === 'failed' || parseStatus === 'duplicate') return;
-    const interval = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - startTime) / 1000));
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [parseStatus, startTime]);
-
-  // Fetch initial state + realtime subscription
-  useEffect(() => {
+    if (stalled || terminal) return;
     const supabase = createClient();
+    let active = true;
+    let reading = false;
+    let revision = 0;
+    let failures = 0;
+    const started = Date.now();
 
-    const fetchInitial = async () => {
-      const { data } = await supabase
-        .from('violations')
-        .select('parse_metadata, parse_status')
-        .eq('id', violationId)
-        .single();
+    const apply = (row: Record<string, unknown>) => {
+      if (!active) return;
+      revision++;
+      failures = 0;
+      setMetadata(row.parse_metadata as ParseMetadata);
+      setParseStatus(row.parse_status as string);
+    };
 
-      if (data) {
-        setMetadata(data.parse_metadata as ParseMetadata);
-        setParseStatus(data.parse_status);
-        if (data.parse_status === 'completed') {
-          handleComplete();
-        }
+    const poll = async () => {
+      if (reading) return;
+      reading = true;
+      const version = revision;
+      try {
+        const { data, error } = await supabase.from('violations')
+          .select('parse_metadata, parse_status').eq('id', violationId).single();
+        if (error || !data) throw new Error('Unavailable');
+        // A more recent realtime event wins over a slow poll.
+        if (version === revision) apply(data);
+      } catch {
+        if (active && revision === version && ++failures >= 3) setStalled(true);
+      } finally {
+        reading = false;
       }
     };
-    fetchInitial();
 
-    const channel = supabase
-      .channel(`parse-${violationId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'violations',
-          filter: `id=eq.${violationId}`,
-        },
-        (payload) => {
-          const newData = payload.new as Record<string, unknown>;
-          setMetadata(newData.parse_metadata as ParseMetadata);
-          setParseStatus(newData.parse_status as string);
-          if (newData.parse_status === 'completed') {
-            handleComplete();
-          }
-        },
-      )
+    const channel = supabase.channel(`parse-${violationId}`)
+      .on('postgres_changes', {
+        event: 'UPDATE', schema: 'public', table: 'violations', filter: `id=eq.${violationId}`,
+      }, payload => apply(payload.new))
       .subscribe();
 
+    void poll();
+    const interval = setInterval(poll, 3000);
+    const timer = setInterval(() => {
+      if (isDuplicatePending) return;
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      setElapsed(seconds);
+      if (seconds >= (parseStatus === 'pending' ? 60 : 300)) setStalled(true);
+    }, 1000);
     return () => {
+      active = false;
+      clearInterval(timer);
+      clearInterval(interval);
       supabase.removeChannel(channel);
     };
-  }, [violationId, handleComplete]);
-
-  // Polling fallback — ensures progress updates even if Realtime isn't enabled
-  useEffect(() => {
-    if (parseStatus === 'completed' || parseStatus === 'failed' || parseStatus === 'duplicate') return;
-
-    const supabase = createClient();
-    const poll = async () => {
-      const { data } = await supabase
-        .from('violations')
-        .select('parse_metadata, parse_status')
-        .eq('id', violationId)
-        .single();
-
-      if (data) {
-        setMetadata(data.parse_metadata as ParseMetadata);
-        setParseStatus(data.parse_status);
-        if (data.parse_status === 'completed') {
-          handleComplete();
-        }
-      }
-    };
-
-    const interval = setInterval(poll, 3000);
-    return () => clearInterval(interval);
-  }, [violationId, parseStatus, handleComplete]);
-
-  const isDuplicatePending = parseStatus === 'duplicate_pending';
-  const duplicateViolationId = metadata?.duplicate_violation_id as string | undefined;
+  }, [stalled, terminal, isDuplicatePending, parseStatus, violationId]);
   const existingNoticeId = metadata?.existing_notice_id as string | undefined;
 
   const handleDuplicateDecision = async (action: 'overwrite' | 'cancel') => {
@@ -173,7 +141,7 @@ export function ParseProgress({ violationId, onComplete }: ParseProgressProps) {
         toast.error(err.error || 'Failed to resolve duplicate');
       } else if (action === 'cancel') {
         toast.info('Upload cancelled');
-        onComplete();
+        setParseStatus('duplicate');
       }
       // If overwrite, the pipeline will resume and the polling will pick up the status change
     } catch {
@@ -200,6 +168,26 @@ export function ParseProgress({ violationId, onComplete }: ParseProgressProps) {
 
   const isFailed = parseStatus === 'failed';
   const isComplete = parseStatus === 'completed';
+
+  if (parseStatus === 'duplicate') {
+    return (
+      <div role="status" className="space-y-4">
+        <p>Duplicate upload cancelled. The original NOI is unchanged.</p>
+        {onReset && <Button onClick={onReset}>Upload another NOI</Button>}
+      </div>
+    );
+  }
+
+  if (stalled && !terminal) {
+    return (
+      <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-6">
+        <h3 className="text-xl font-bold">We can’t confirm processing progress</h3>
+        <p className="my-3">Your PDF is saved. Check its status without uploading it again.
+          If you still see this message, contact support with reference {violationId}.</p>
+        <Button onClick={() => { setElapsed(0); setStalled(false); }}>Check status</Button>
+      </div>
+    );
+  }
 
   // Duplicate pending — show prompt instead of normal progress
   if (isDuplicatePending) {
@@ -315,7 +303,7 @@ export function ParseProgress({ violationId, onComplete }: ParseProgressProps) {
                   Preparing to process...
                 </p>
                 <p className="mt-1 text-sm font-medium text-slate-500">
-                  Queuing your PDF for AI analysis
+                  Preparing your PDF for AI analysis
                 </p>
               </div>
             </div>
@@ -324,9 +312,9 @@ export function ParseProgress({ violationId, onComplete }: ParseProgressProps) {
         {visibleSteps.map((step, index) => {
           const config = STEP_CONFIG[step.step];
           const isLast = index === visibleSteps.length - 1;
-          const isActive = step.status === 'running';
+          const isActive = !terminal && step.status === 'running';
           const isDone = step.status === 'completed';
-          const isStepFailed = step.status === 'failed';
+          const isStepFailed = step.status === 'failed' || (isFailed && step.status === 'running');
           const isPending = step.status === 'pending';
           const StepIcon = config?.icon || Circle;
 
@@ -445,7 +433,7 @@ export function ParseProgress({ violationId, onComplete }: ParseProgressProps) {
                 {steps.find(s => s.status === 'failed')?.message || 'An unexpected error occurred during processing.'}
               </p>
               <p className="mt-2 text-xs text-red-400">
-                Please try uploading the PDF again, or contact support if this persists.
+                Your PDF is saved. Contact support with reference {violationId} before uploading again.
               </p>
             </div>
           </div>
