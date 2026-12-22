@@ -28,7 +28,6 @@ export async function updateSession(request: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser();
 
   const path = request.nextUrl.pathname;
-  console.log(`[PROXY] ${request.method} ${path} | user=${user?.email ?? 'NONE'}`);
 
   // Redirect unauthenticated users to login (except for login page, API routes, and contractor routes)
   const isLoginPage = path === '/login';

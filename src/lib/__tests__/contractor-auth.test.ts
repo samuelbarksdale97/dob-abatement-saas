@@ -11,12 +11,20 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }));
 
+const currentLink = () => ({
+  ...mockContractorToken(),
+  work_orders: {
+    id: 'wo-123', status: 'COMPLETED', org_id: 'org-123',
+    violations: { id: 'n', org_id: 'org-123', status: 'READY_FOR_SUBMISSION', submissions: [] },
+  },
+});
+
 describe('validateContractorToken', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
   it('returns valid=true for a valid token', async () => {
-    const mockToken = mockContractorToken();
+    const mockToken = currentLink();
 
     mockFrom
       .mockReturnValueOnce({
@@ -28,7 +36,8 @@ describe('validateContractorToken', () => {
       })
       .mockReturnValueOnce({
         update: vi.fn().mockReturnThis(),
-        eq: vi.fn().mockResolvedValue({ data: null, error: null }),
+        eq: vi.fn().mockReturnThis(),
+        then: vi.fn(),
       });
 
     const result = await validateContractorToken('abc-123-def-456');
@@ -37,6 +46,18 @@ describe('validateContractorToken', () => {
     expect(result.data).toBeDefined();
     expect(result.data?.work_order_id).toBe('wo-123');
     expect(result.data?.contractor_name).toBe('Alex Contractor');
+  });
+
+  it.each(['SUBMITTED', 'CLOSED', 'APPROVED'])('denies an otherwise valid link after %s', async (status) => {
+    const token = currentLink();
+    token.work_orders.violations.status = status;
+    mockFrom.mockReturnValue({
+      select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(),
+      is: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValue({ data: token, error: null }),
+    });
+    expect((await validateContractorToken('previously-active')).valid).toBe(false);
+    expect(mockFrom).toHaveBeenCalledTimes(1);
   });
 
   it('returns valid=false for nonexistent token', async () => {
@@ -86,7 +107,7 @@ describe('validateContractorToken', () => {
   });
 
   it('updates last_accessed_at timestamp on valid token', async () => {
-    const mockToken = mockContractorToken();
+    const mockToken = currentLink();
     const updateMock = vi.fn().mockReturnThis();
 
     mockFrom
@@ -99,7 +120,8 @@ describe('validateContractorToken', () => {
       })
       .mockReturnValueOnce({
         update: updateMock,
-        eq: vi.fn().mockResolvedValue({ data: null, error: null }),
+        eq: vi.fn().mockReturnThis(),
+        then: vi.fn(),
       });
 
     await validateContractorToken('abc-123-def-456');

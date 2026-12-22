@@ -1,3 +1,4 @@
+import { contractorExpiry } from '@/lib/contractor-access';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { canTransition } from '@/lib/status-transitions';
@@ -86,8 +87,7 @@ export async function POST(request: NextRequest) {
 
     // 5. Generate magic link token
     const token = randomUUID();
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 30); // 30 days from now
+    const expiresAt = contractorExpiry();
 
     // 6. Use admin client for inserts (ensures consistent org_id)
     const adminClient = createAdminClient();
@@ -170,7 +170,7 @@ export async function POST(request: NextRequest) {
         contractor_name,
         contractor_email,
         contractor_phone: contractor_phone || null,
-        expires_at: expiresAt.toISOString(),
+        expires_at: expiresAt,
         created_by: user.id,
       })
       .select()

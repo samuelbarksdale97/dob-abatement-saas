@@ -43,6 +43,10 @@ export default function ContractorViewPage() {
       const response = await fetch(`/api/contractor/${token}`);
       const result = await response.json();
 
+      if (response.status === 401 || response.status === 403) {
+        setError('This link has expired or is no longer available.');
+        return;
+      }
       if (!response.ok) {
         throw new Error(result.error || 'Failed to load work order');
       }
@@ -102,10 +106,10 @@ export default function ContractorViewPage() {
       <div className="flex min-h-screen items-center justify-center p-6 bg-slate-50">
         <Card className="max-w-md w-full border-red-100 shadow-sm rounded-2xl overflow-hidden">
           <CardContent className="p-8 text-center bg-red-50/30">
-            <h2 className="mb-3 text-2xl font-bold tracking-tight text-red-700">Access Error</h2>
+            <h2 className="mb-3 text-2xl font-bold tracking-tight text-red-700">Unable to open work order</h2>
             <p className="text-red-600/80 font-medium">{error || 'Work order not found'}</p>
             <p className="mt-6 text-sm text-red-400/80">
-              Please contact the property manager if you believe this is an error.
+              If you still need to upload photos, ask your property manager for a new link to this work order.
             </p>
           </CardContent>
         </Card>
@@ -322,8 +326,8 @@ export default function ContractorViewPage() {
                 </div>
               </CardHeader>
               <CardContent className="p-5 sm:p-6 space-y-6 bg-white">
-                {inspectors.length > 0 && (inspectors.some((p: any) => p.signed_url) || pdf_url) ? (
-                  // 1:1 before/after pairs for each inspector photo
+                {inspectors.length > 0 ? (
+                  // Preserve the exhibit ID even if the preview URL is temporarily unavailable.
                   inspectors.map((inspectorPhoto, idx) => {
                     const existingAfter = afterByInspector.get(inspectorPhoto.id);
                     const description = (inspectorPhoto.metadata as Record<string, string>)?.description;
@@ -351,9 +355,12 @@ export default function ContractorViewPage() {
                                   pageNumber={inspectorPhoto.page_number}
                                   width={200}
                                 />
+                              ) : inspectorSignedUrl ? (
+                                <img src={inspectorSignedUrl} className="max-h-72 w-full object-contain"
+                                  alt={description || `Inspector photo ${idx + 1}`} />
                               ) : (
                                 <div className="flex h-[260px] items-center justify-center text-slate-400 text-xs">
-                                  No photo available
+                                  Preview unavailable{inspectorPhoto.page_number ? ` · Page ${inspectorPhoto.page_number}` : ''}
                                 </div>
                               )}
                             </div>
